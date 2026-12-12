@@ -1,7 +1,7 @@
 id=keybox_sync
 name=KeyboxSync
-version=v1.2.0
-versionCode=120
+version=v1.2.1
+versionCode=121
 author=meanlint
 description=Minimal automatic Keybox sync with WebUI (wake-safe 30m CRL watch + newest-key auto upgrade, zero side effects)
 updateJson=https://raw.githubusercontent.com/meanlint/keybox-sync/main/update.json

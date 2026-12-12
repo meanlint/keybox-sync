@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.2.0)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.2.1)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -450,10 +450,17 @@ NOW_UTC=$(utc_ts_plus_hours 0)
 MARGIN_UTC=$(utc_ts_plus_hours "$EXPIRY_MARGIN_HOURS")
 NOW_HHMM=$("$BB" date '+%m-%d %H:%M')
 
-# Always fetch Google CRL first (lightweight Google CDN JSON)
+# Always fetch Google CRL first (lightweight Google CDN JSON; brief retry on boot while Wi-Fi initializes)
 CRL_FETCHED=0
 if fetch_google_crl; then
   CRL_FETCHED=1
+elif [ "$MODE" = "boot" ]; then
+  sleep 3
+  if fetch_google_crl; then
+    CRL_FETCHED=1
+  else
+    log "WARN: Could not fetch Google CRL (network offline?)"
+  fi
 else
   log "WARN: Could not fetch Google CRL (network offline?)"
 fi
@@ -641,6 +648,22 @@ else
 fi
 
 if [ "$NEED_ROTATE" = "0" ]; then
+  # Backfill state.env so WebUI always shows active keybox details even when skipping rotation
+  if [ -n "$CUR_SER" ]; then
+    _st_src="${CUR_LABEL%% *}"
+    _st_ver=""
+    case "$CUR_LABEL" in
+      *" #"*) _st_ver="${CUR_LABEL#*#}" ;;
+    esac
+    cat > "$STATE_FILE" << EOF
+LAST_SOURCE=$_st_src
+LAST_VERSION=$_st_ver
+LAST_SERIAL=$CUR_SER
+LAST_EXPIRES=$CUR_AFTER
+LAST_SYNC=$NOW_UTC
+EOF
+    chmod 600 "$STATE_FILE"
+  fi
   update_desc "✅ $CUR_LABEL (exp $(fmt_date "$CUR_AFTER")) · checked $NOW_HHMM"
   exit 0
 fi

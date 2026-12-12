@@ -204,7 +204,7 @@
 <body>
   <div class="header">
     <div class="title">KeyboxSync</div>
-    <span class="badge" id="verBadge">v1.2.0</span>
+    <span class="badge" id="verBadge">v1.2.1</span>
   </div>
 
   <div class="card">
@@ -396,7 +396,7 @@ async function loadAll() {
 
     if (prop.version) document.getElementById("verBadge").textContent = prop.version;
     document.getElementById("statusDesc").textContent = prop.description || "未同步";
-    document.getElementById("metaKey").textContent = st.LAST_SOURCE ? (st.LAST_SOURCE + " #" + st.LAST_VERSION) : "-";
+    document.getElementById("metaKey").textContent = st.LAST_SOURCE ? (st.LAST_VERSION ? (st.LAST_SOURCE + " #" + st.LAST_VERSION) : st.LAST_SOURCE) : "-";
     document.getElementById("metaExp").textContent = fmtExp(st.LAST_EXPIRES);
     document.getElementById("metaEngine").textContent = eng;
     document.getElementById("metaSerial").textContent = st.LAST_SERIAL ? st.LAST_SERIAL.slice(0, 12) + "..." : "-";

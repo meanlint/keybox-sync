@@ -6,7 +6,7 @@ CONFIG_FILE="$STATE_DIR/config.env"
 
 ui_print " "
 ui_print "======================================"
-ui_print " KeyboxSync v1.2.0 - Auto Keybox Sync "
+ui_print " KeyboxSync v1.2.1 - Auto Keybox Sync "
 ui_print "======================================"
 ui_print " "
 
