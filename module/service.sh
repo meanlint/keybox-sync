@@ -42,13 +42,20 @@ read_num_cfg() {
 
   # Initial full boot sync (with retries for network readiness)
   _try=0
+  _boot_ok=0
   while [ "$_try" -lt 6 ]; do
     if sh "$MODDIR/sync.sh" --boot >> "$LOG_FILE" 2>&1; then
+      _boot_ok=1
       break
     fi
     _try=$((_try + 1))
     sleep 15
   done
+
+  # Ensure offline PIF boot check still runs (e.g., YAAP OTA anti-downgrade / overlay restore)
+  if [ "$_boot_ok" = "0" ] && [ -x "$MODDIR/pif_sync.sh" ]; then
+    sh "$MODDIR/pif_sync.sh" --boot >> "$LOG_FILE" 2>&1 || true
+  fi
 
   _last_catalog=$(date -u +%s 2>/dev/null || echo 0)
   _last_crl="$_last_catalog"

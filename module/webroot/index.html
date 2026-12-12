@@ -15,6 +15,7 @@
     --accent-soft: rgba(37, 99, 235, 0.12);
     --ok: #16a34a;
     --warn: #d97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
     --err: #dc2626;
     --code-bg: #f1f5f9;
   }
@@ -29,6 +30,7 @@
       --accent-soft: rgba(59, 130, 246, 0.18);
       --ok: #22c55e;
       --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.16);
       --err: #ef4444;
       --code-bg: #11141a;
     }
@@ -79,6 +81,17 @@
     margin-bottom: 6px;
     word-break: break-word;
   }
+  .warn-banner {
+    display: none;
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .warn-banner.show { display: block; }
   .meta-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -99,6 +112,45 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .yaap-box {
+    display: none;
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .yaap-box.show { display: block; }
+  .yaap-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .yaap-row:last-child { margin-bottom: 0; }
+  .yaap-lbl { color: var(--muted); flex-shrink: 0; }
+  .yaap-val { font-weight: 600; text-align: right; word-break: break-word; }
+  .yaap-actions {
+    display: none;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    justify-content: flex-end;
+  }
+  .yaap-actions.show { display: flex; }
+  .btn-sm {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--card);
+    color: var(--text);
+  }
+  .btn-sm:disabled { opacity: 0.55; cursor: default; }
   .modes { display: flex; flex-direction: column; gap: 8px; }
   .mode-btn {
     width: 100%;
@@ -204,12 +256,13 @@
 <body>
   <div class="header">
     <div class="title">KeyboxSync</div>
-    <span class="badge" id="verBadge">v1.3.0</span>
+    <span class="badge" id="verBadge">v1.4.0</span>
   </div>
 
   <div class="card">
     <div class="card-title">当前状态</div>
     <div class="status-line" id="statusDesc">读取中...</div>
+    <div class="warn-banner" id="conflictWarn"></div>
     <div class="meta-grid">
       <div class="meta-item"><div class="meta-label">当前 Key</div><div class="meta-val" id="metaKey">-</div></div>
       <div class="meta-item"><div class="meta-label">Key 到期</div><div class="meta-val" id="metaExp">-</div></div>
@@ -217,6 +270,19 @@
       <div class="meta-item"><div class="meta-label">Key 序列号</div><div class="meta-val" id="metaSerial">-</div></div>
       <div class="meta-item"><div class="meta-label">PIF 指纹</div><div class="meta-val" id="metaPif">-</div></div>
       <div class="meta-item"><div class="meta-label">指纹到期</div><div class="meta-val" id="metaPifExp">-</div></div>
+    </div>
+    <div class="yaap-box" id="yaapPifBox">
+      <div class="yaap-row">
+        <span class="yaap-lbl">ROM 内置指纹</span>
+        <span class="yaap-val" id="yaapBuiltinInfo">-</span>
+      </div>
+      <div class="yaap-row">
+        <span class="yaap-lbl">当前生效来源</span>
+        <span class="yaap-val" id="yaapActiveSource">-</span>
+      </div>
+      <div class="yaap-actions" id="yaapRestoreWrap">
+        <button class="btn-sm" id="btnRestoreBuiltin" onclick="runSync('--action --pif-restore-builtin')">还原原生指纹</button>
+      </div>
     </div>
   </div>
 
@@ -272,16 +338,25 @@
       </select>
     </div>
     <div class="row">
-      <div><label>目标引擎</label><small>auto 自动识别启用中的模块</small></div>
+      <div><label>Keybox 目标引擎</label><small>auto 优先模块，未装则自动用 YAAP 原生</small></div>
       <select id="cfgEngine">
         <option value="auto">auto (自动)</option>
         <option value="teesim">TEESimulator</option>
         <option value="tricky_store">TrickyStore / RS</option>
         <option value="both">同时写入两者</option>
+        <option value="yaap">YAAP Native (Settings.Secure)</option>
       </select>
     </div>
     <div class="row">
-      <div><label>自动拉取官方 PIF 指纹</label><small>直连 Google 官方，兼容 Fork / Fix</small></div>
+      <div><label>PIF 指纹后端</label><small>auto 优先 PIF 模块，否则启用 YAAP 动态 RRO</small></div>
+      <select id="cfgPifEngine">
+        <option value="auto">auto (自动)</option>
+        <option value="module">PIF 模块 (Fork / Fix)</option>
+        <option value="yaap">YAAP 原生 RRO</option>
+      </select>
+    </div>
+    <div class="row">
+      <div><label>自动拉取官方 PIF 指纹</label><small>直连 Google 官方，兼容 Fork / Fix / YAAP</small></div>
       <select id="cfgAutoPif">
         <option value="1">开启 (默认)</option>
         <option value="0">关闭</option>
@@ -327,6 +402,8 @@ const LOG = "/data/adb/keybox_sync/sync.log";
 
 let cbSeq = 0;
 let curMode = "newest";
+let curCfg = {};
+let envInfo = { isYaap: false, yaapOverlayOn: false };
 
 function ksuExec(cmd) {
   return new Promise((resolve, reject) => {
@@ -391,10 +468,20 @@ async function loadAll() {
       echo "===CFG==="; cat "${CFG}" 2>/dev/null || true
       echo "===STATE==="; cat "${STATE}" 2>/dev/null || true
       echo "===PIF==="; cat "${PIF_STATE}" 2>/dev/null || true
-      echo "===ENGINE==="
-      if [ -d /data/adb/modules/teesim ] && [ ! -f /data/adb/modules/teesim/disable ]; then echo "TEESimulator"
-      elif [ -d /data/adb/modules/tricky_store ] && [ ! -f /data/adb/modules/tricky_store/disable ]; then echo "TrickyStore / RS"
-      else echo "未检测到活动引擎"; fi
+      echo "===ENV==="
+      _has_tee=0
+      if ([ -d /data/adb/modules/teesim ] && [ ! -f /data/adb/modules/teesim/disable ]) || ([ -d /data/adb/modules/teesimulator ] && [ ! -f /data/adb/modules/teesimulator/disable ]); then _has_tee=1; fi
+      _has_ts=0
+      if [ -d /data/adb/modules/tricky_store ] && [ ! -f /data/adb/modules/tricky_store/disable ]; then _has_ts=1; fi
+      _is_yaap=0
+      if [ -f /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk ]; then _is_yaap=1
+      elif command -v cmd >/dev/null 2>&1 && cmd overlay list android 2>/dev/null | grep -q "android.yaap.certifiedprops.overlay"; then _is_yaap=1; fi
+      _yaap_ov=0
+      if command -v cmd >/dev/null 2>&1 && cmd overlay list android 2>/dev/null | grep -qE '^\\[x\\][[:space:]]+com\\.android\\.shell:yaap_pif_dynamic$'; then _yaap_ov=1; fi
+      echo "HAS_TEE=$_has_tee"
+      echo "HAS_TS=$_has_ts"
+      echo "IS_YAAP=$_is_yaap"
+      echo "YAAP_OV=$_yaap_ov"
       echo "===LOG==="; tail -n 30 "${LOG}" 2>/dev/null || echo "(暂无日志)"
     `;
     const r = await ksuExec(cmd);
@@ -410,23 +497,74 @@ async function loadAll() {
     const prop = parseKV(sec("PROP", "CFG"));
     const cfg = parseKV(sec("CFG", "STATE"));
     const st = parseKV(sec("STATE", "PIF"));
-    const pif = parseKV(sec("PIF", "ENGINE"));
-    const eng = sec("ENGINE", "LOG") || "-";
+    const pif = parseKV(sec("PIF", "ENV"));
+    const env = parseKV(sec("ENV", "LOG"));
     const logs = sec("LOG", null) || "(暂无日志)";
+
+    curCfg = cfg;
+    const hasTee = env.HAS_TEE === "1";
+    const hasTs = env.HAS_TS === "1";
+    const isYaap = env.IS_YAAP === "1";
+    const yaapOv = env.YAAP_OV === "1";
+    envInfo = { isYaap, yaapOverlayOn: yaapOv };
+
+    const cfgEng = cfg.TARGET_ENGINE || "auto";
+    let engLabel = "未检测到活动引擎";
+    if (cfgEng === "yaap") engLabel = "YAAP Native";
+    else if (cfgEng === "teesim") engLabel = "TEESimulator";
+    else if (cfgEng === "tricky_store") engLabel = "TrickyStore / RS";
+    else if (cfgEng === "both") engLabel = "TEESim + TrickyStore";
+    else if (hasTee) engLabel = "TEESimulator";
+    else if (hasTs) engLabel = "TrickyStore / RS";
+    else if (isYaap) engLabel = "YAAP Native";
+    else if (st.LAST_ENGINE === "yaap") engLabel = "YAAP Native";
+
+    const warnEl = document.getElementById("conflictWarn");
+    if (cfgEng === "yaap" && (hasTee || hasTs)) {
+      warnEl.textContent = "⚠️ 检测到 TEESimulator / TrickyStore 与 YAAP 原生 Keybox 同时启用，请禁用其一避免双层 Hook 冲突。";
+      warnEl.classList.add("show");
+    } else {
+      warnEl.classList.remove("show");
+    }
 
     if (prop.version) document.getElementById("verBadge").textContent = prop.version;
     document.getElementById("statusDesc").textContent = prop.description || "未同步";
     document.getElementById("metaKey").textContent = st.LAST_SOURCE ? (st.LAST_VERSION ? (st.LAST_SOURCE + " #" + st.LAST_VERSION) : st.LAST_SOURCE) : "-";
     document.getElementById("metaExp").textContent = fmtExp(st.LAST_EXPIRES);
-    document.getElementById("metaEngine").textContent = eng;
+    document.getElementById("metaEngine").textContent = engLabel;
     document.getElementById("metaSerial").textContent = st.LAST_SERIAL ? st.LAST_SERIAL.slice(0, 12) + "..." : "-";
     document.getElementById("metaPif").textContent = pif.PIF_MODEL ? (pif.PIF_MODEL + (pif.PIF_ID ? " · " + pif.PIF_ID : "")) : "-";
     document.getElementById("metaPifExp").textContent = pif.PIF_EXPIRY || "-";
 
+    // YAAP PIF comparison card
+    const yaapBox = document.getElementById("yaapPifBox");
+    const isYaapPif = isYaap || (pif.PIF_BACKEND && pif.PIF_BACKEND.startsWith("yaap_"));
+    if (isYaapPif) {
+      yaapBox.classList.add("show");
+      const biModel = pif.PIF_BUILTIN_MODEL || "Pixel";
+      const biSpl = pif.PIF_BUILTIN_SPL || "-";
+      const remNum = Number(pif.PIF_BUILTIN_REM_DAYS);
+      const remTxt = pif.PIF_BUILTIN_REM_DAYS !== undefined && pif.PIF_BUILTIN_REM_DAYS !== "" && !isNaN(remNum)
+        ? (remNum > 0 ? `剩余 ${remNum} 天` : "已过期")
+        : "待首次检查";
+      document.getElementById("yaapBuiltinInfo").textContent = biSpl !== "-" ? `${biModel} · SPL ${biSpl} (${remTxt})` : "待首次同步解析";
+
+      const activeSpl = pif.PIF_ACTIVE_SPL || pif.PIF_PATCH || "-";
+      if (yaapOv || pif.PIF_BACKEND === "yaap_overlay") {
+        document.getElementById("yaapActiveSource").textContent = `🔵 动态热覆盖已生效（SPL ${activeSpl}，优于原生）`;
+      } else {
+        document.getElementById("yaapActiveSource").textContent = "🟢 使用 YAAP 原生内置（无需覆盖）";
+      }
+      document.getElementById("yaapRestoreWrap").classList.toggle("show", yaapOv);
+    } else {
+      yaapBox.classList.remove("show");
+    }
+
     setModeUI(cfg.ROTATE_MODE || "newest");
     setSelectVal("cfgCrl", cfg.CRL_CHECK_INTERVAL || "1800", "1800");
     setSelectVal("cfgCat", cfg.CATALOG_CHECK_INTERVAL || "21600", "21600");
-    setSelectVal("cfgEngine", cfg.TARGET_ENGINE || "auto", "auto");
+    setSelectVal("cfgEngine", cfgEng, "auto");
+    setSelectVal("cfgPifEngine", cfg.PIF_TARGET_ENGINE || "auto", "auto");
     setSelectVal("cfgAutoPif", cfg.AUTO_SYNC_PIF !== undefined ? cfg.AUTO_SYNC_PIF : "1", "1");
     setSelectVal("cfgPifDays", cfg.PIF_EXPIRY_MARGIN_DAYS || "3", "3");
     setSelectVal("cfgForceAction", cfg.FORCE_ON_ACTION !== undefined ? cfg.FORCE_ON_ACTION : "1", "1");
@@ -455,6 +593,7 @@ async function selectMode(mode) {
 
 async function saveConfig() {
   const engine = document.getElementById("cfgEngine").value;
+  const pifEngine = document.getElementById("cfgPifEngine").value;
   const crl = document.getElementById("cfgCrl").value;
   const cat = document.getElementById("cfgCat").value;
   const autoPif = document.getElementById("cfgAutoPif").value;
@@ -467,16 +606,22 @@ async function saveConfig() {
     return;
   }
   const safeUrl = url.replace(/'/g, "");
+  const expMargin = /^\d+$/.test(curCfg.EXPIRY_MARGIN_HOURS || "") ? curCfg.EXPIRY_MARGIN_HOURS : "24";
+  const upInt = /^\d+$/.test(curCfg.UPSTREAM_SYNC_INTERVAL || "") ? curCfg.UPSTREAM_SYNC_INTERVAL : "86400";
+  const autoUp = curCfg.AUTO_SYNC_UPSTREAM === "0" ? "0" : "1";
+  const prefSrc = /^[A-Za-z0-9_.-]+$/.test(curCfg.PREFERRED_SOURCE || "") ? curCfg.PREFERRED_SOURCE : "auto";
+
   const content = [
     "# KeyboxSync configuration (/data/adb/keybox_sync/config.env)",
     `TARGET_ENGINE="${engine}"`,
+    `PIF_TARGET_ENGINE="${pifEngine}"`,
     `ROTATE_MODE="${curMode}"`,
     `CRL_CHECK_INTERVAL=${crl}`,
     `CATALOG_CHECK_INTERVAL=${cat}`,
-    `EXPIRY_MARGIN_HOURS=24`,
-    `UPSTREAM_SYNC_INTERVAL=86400`,
-    `AUTO_SYNC_UPSTREAM=1`,
-    `PREFERRED_SOURCE="auto"`,
+    `EXPIRY_MARGIN_HOURS=${expMargin}`,
+    `UPSTREAM_SYNC_INTERVAL=${upInt}`,
+    `AUTO_SYNC_UPSTREAM=${autoUp}`,
+    `PREFERRED_SOURCE="${prefSrc}"`,
     `CUSTOM_KEYBOX_URL="${safeUrl}"`,
     `FORCE_ON_ACTION=${foa}`,
     `AUTO_SYNC_PIF=${autoPif}`,
@@ -485,9 +630,13 @@ async function saveConfig() {
 
   try {
     const b64 = btoa(unescape(encodeURIComponent(content)));
-    const r = await ksuExec(`mkdir -p /data/adb/keybox_sync && echo '${b64}' | base64 -d > "${CFG}.tmp" && chmod 600 "${CFG}.tmp" && mv -f "${CFG}.tmp" "${CFG}"`);
+    let cmd = `mkdir -p /data/adb/keybox_sync && echo '${b64}' | base64 -d > "${CFG}.tmp" && chmod 600 "${CFG}.tmp" && mv -f "${CFG}.tmp" "${CFG}"`;
+    if (autoPif === "0" && envInfo.isYaap && envInfo.yaapOverlayOn) {
+      cmd += ` && sh "${MOD}/sync.sh" --action --pif-restore-builtin >> "${LOG}" 2>&1 || true`;
+    }
+    const r = await ksuExec(cmd);
     if (r.errno === 0) {
-      showToast("配置已保存，立即生效");
+      showToast(autoPif === "0" && envInfo.yaapOverlayOn ? "配置已保存，已还原 YAAP 原生指纹" : "配置已保存，立即生效");
       loadAll();
     } else {
       showToast("保存失败：" + (r.stderr || r.stdout));
@@ -498,9 +647,9 @@ async function saveConfig() {
 }
 
 async function runSync(args) {
-  const btns = ["btnForce", "btnPif", "btnCheck", "btnCrl"].map(id => document.getElementById(id)).filter(Boolean);
+  const btns = ["btnForce", "btnPif", "btnCheck", "btnCrl", "btnRestoreBuiltin"].map(id => document.getElementById(id)).filter(Boolean);
   btns.forEach(b => b.disabled = true);
-  showToast("正在执行同步...");
+  showToast("正在执行操作...");
   try {
     const r = await ksuExec(`sh "${MOD}/sync.sh" ${args} >> "${LOG}" 2>&1`);
     showToast(r.errno === 0 ? "执行完成 ✅" : "执行失败，请查看下方日志 ❌");

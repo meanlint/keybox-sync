@@ -1,21 +1,31 @@
 #!/system/bin/sh
-# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.3.0)
+# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.0)
 # Fetches directly from Google's official developer/flash servers (no 3rd-party relay)
-# Supports both PlayIntegrityFork (custom.pif.prop) and PlayIntegrityFix/Inject (pif.json)
+# Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json),
+# and YAAP Native PIF (CertifiedPropsOverlay + dynamic fabricated RRO with anti-downgrade)
 # License: GPL-3.0
 
 set -eu
 
 MODDIR=${0%/*}
-STATE_DIR="/data/adb/keybox_sync"
+STATE_DIR="${KEYBOX_SYNC_STATE_DIR:-/data/adb/keybox_sync}"
+MODULES_DIR="${KEYBOX_SYNC_MODULES_DIR:-/data/adb/modules}"
+PIF_JSON_FALLBACK="${KEYBOX_SYNC_PIF_JSON:-/data/adb/pif.json}"
+YAAP_OVERLAY_APK="${KEYBOX_SYNC_YAAP_APK:-/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk}"
 CONFIG_FILE="$STATE_DIR/config.env"
 PIF_STATE_FILE="$STATE_DIR/pif_state.env"
+YAAP_BUILTIN_CACHE="$STATE_DIR/yaap_builtin_pif.env"
 TMP_DIR="$STATE_DIR/pif_tmp.$$"
+
+YAAP_OVERLAY_NAME="yaap_pif_dynamic"
+YAAP_OVERLAY_ID="com.android.shell:${YAAP_OVERLAY_NAME}"
 
 AUTO_SYNC_PIF=1
 PIF_EXPIRY_MARGIN_DAYS=3
+PIF_TARGET_ENGINE="auto"
 MODE="manual"
 FORCE=0
+RESTORE_BUILTIN=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -23,6 +33,7 @@ for arg in "$@"; do
     --daemon) MODE="daemon" ;;
     --action) MODE="action" ;;
     --force) FORCE=1 ;;
+    --restore-builtin) RESTORE_BUILTIN=1 ;;
   esac
 done
 
@@ -57,67 +68,302 @@ if [ -f "$CONFIG_FILE" ]; then
         case "$val" in 0|1) AUTO_SYNC_PIF="$val" ;; esac ;;
       PIF_EXPIRY_MARGIN_DAYS)
         case "$val" in *[!0-9]*|"") ;; *) PIF_EXPIRY_MARGIN_DAYS="$val" ;; esac ;;
+      PIF_TARGET_ENGINE)
+        case "$val" in auto|module|yaap) PIF_TARGET_ENGINE="$val" ;; esac ;;
     esac
   done < "$CONFIG_FILE"
 fi
 
-if [ "$FORCE" = "0" ] && [ "$AUTO_SYNC_PIF" != "1" ]; then
-  exit 0
-fi
+# ---- Common Helpers ----
+restart_gms_vending() {
+  for _rgv_proc in com.google.android.gms.unstable com.android.vending; do
+    _rgv_pids=$(pidof "$_rgv_proc" 2>/dev/null || true)
+    [ -n "$_rgv_pids" ] && kill -9 $_rgv_pids 2>/dev/null || true
+  done
+}
 
-# ---- Detect installed PIF module & target file format ----
-PIF_MOD="/data/adb/modules/playintegrityfix"
-PIF_TARGET=""
-PIF_FORMAT=""
-
-if [ -d "$PIF_MOD" ] && [ ! -f "$PIF_MOD/disable" ]; then
-  if [ -f "$PIF_MOD/custom.pif.prop" ] || [ -f "$PIF_MOD/example.pif.prop" ]; then
-    PIF_TARGET="$PIF_MOD/custom.pif.prop"
-    PIF_FORMAT="prop"
-  elif [ -f "$PIF_MOD/custom.pif.json" ]; then
-    PIF_TARGET="$PIF_MOD/custom.pif.json"
-    PIF_FORMAT="json"
-  elif [ -f "$PIF_MOD/pif.json" ]; then
-    PIF_TARGET="$PIF_MOD/pif.json"
-    PIF_FORMAT="json"
+detect_yaap_rom() {
+  [ -f "$YAAP_OVERLAY_APK" ] && return 0
+  if command -v cmd >/dev/null 2>&1; then
+    cmd overlay list android 2>/dev/null | "$BB" grep -qF -- "android.yaap.certifiedprops.overlay" && return 0
   fi
-elif [ -f "/data/adb/pif.json" ]; then
-  PIF_TARGET="/data/adb/pif.json"
-  PIF_FORMAT="json"
-fi
+  return 1
+}
 
-if [ -z "$PIF_TARGET" ]; then
-  if [ "$FORCE" = "1" ]; then
-    log "WARN: No active PlayIntegrityFork / PlayIntegrityFix module detected"
-    exit 1
+is_yaap_overlay_enabled() {
+  command -v cmd >/dev/null 2>&1 || return 1
+  cmd overlay list android 2>/dev/null | "$BB" grep -qE '^\[x\][[:space:]]+com\.android\.shell:yaap_pif_dynamic$'
+}
+
+disable_yaap_overlay() {
+  _dyo_was_enabled=0
+  if is_yaap_overlay_enabled; then
+    _dyo_was_enabled=1
   fi
-  exit 0
-fi
+  if command -v cmd >/dev/null 2>&1; then
+    cmd overlay disable --user 0 "$YAAP_OVERLAY_ID" >/dev/null 2>&1 || true
+  fi
+  if [ "$_dyo_was_enabled" = "1" ] || [ "${1:-0}" = "1" ]; then
+    restart_gms_vending
+  fi
+}
 
-# ---- Helpers ----
 fetch_url() {
-  _u="$1" _o="$2"
-  rm -f "$_o"
-  "$BB" wget -q -T 20 --no-check-certificate -O "$_o" "$_u" 2>/dev/null && [ -s "$_o" ]
+  _fu_u="$1" _fu_o="$2"
+  rm -f "$_fu_o"
+  "$BB" wget -q -T 20 --no-check-certificate -O "$_fu_o" "$_fu_u" 2>/dev/null && [ -s "$_fu_o" ]
 }
 
 fetch_url_referer() {
-  _u="$1" _o="$2" _ref="$3"
-  rm -f "$_o"
-  "$BB" wget -q -T 20 --no-check-certificate --header "Referer: $_ref" -O "$_o" "$_u" 2>/dev/null && [ -s "$_o" ]
+  _fur_u="$1" _fur_o="$2" _fur_ref="$3"
+  rm -f "$_fur_o"
+  "$BB" wget -q -T 20 --no-check-certificate --header "Referer: $_fur_ref" -O "$_fur_o" "$_fur_u" 2>/dev/null && [ -s "$_fur_o" ]
+}
+
+ymd_to_epoch() {
+  _ye_d="$1"
+  [ -n "$_ye_d" ] || { echo 0; return 0; }
+  "$BB" date -u -D '%Y-%m-%d' -d "$_ye_d" '+%s' 2>/dev/null || \
+    "$BB" date -u -d "$_ye_d" '+%s' 2>/dev/null || \
+    echo 0
+}
+
+epoch_to_ymd() {
+  _ey_s="$1"
+  "$BB" date -u -d "@$_ey_s" '+%Y-%m-%d' 2>/dev/null || \
+    "$BB" date -u -D '%s' -d "$_ey_s" '+%Y-%m-%d' 2>/dev/null || \
+    "$BB" date -u '+%Y-%m-%d'
 }
 
 date_to_ymd() {
-  _hrs="$1"
-  _now=$("$BB" date -u +%s)
-  _t=$((_now + _hrs * 3600))
-  "$BB" date -u -d "@$_t" +%Y-%m-%d 2>/dev/null || \
-    "$BB" date -u -D %s -d "$_t" +%Y-%m-%d 2>/dev/null || \
-    "$BB" date -u +%Y-%m-%d
+  _dty_hrs="$1"
+  _dty_now=$("$BB" date -u +%s)
+  _dty_t=$((_dty_now + _dty_hrs * 3600))
+  epoch_to_ymd "$_dty_t"
 }
 
-save_pif_state() {
-  cat > "$PIF_STATE_FILE" << EOF
+ymd_to_int() {
+  _yti_v=$(printf '%s' "$1" | "$BB" tr -cd '0-9' | "$BB" sed 's/^0*//')
+  echo "${_yti_v:-0}"
+}
+
+extract_id_ymd() {
+  _eid_raw="$1"
+  _eid_ymd=$(printf '%s' "$_eid_raw" | "$BB" sed -n 's/^[A-Za-z0-9][A-Za-z0-9]*\.\([2-9][0-9]\)\([01][0-9]\)\([0-3][0-9]\)\..*/20\1-\2-\3/p')
+  case "$_eid_ymd" in
+    20[2-9][0-9]-0[1-9]-[0-2][0-9]|20[2-9][0-9]-0[1-9]-3[01]|20[2-9][0-9]-1[0-2]-[0-2][0-9]|20[2-9][0-9]-1[0-2]-3[01])
+      echo "$_eid_ymd" ;;
+    *)
+      echo "" ;;
+  esac
+}
+
+xml_escape() {
+  printf '%s' "$1" | "$BB" sed \
+    -e 's/&/\&amp;/g' \
+    -e 's/"/\&quot;/g' \
+    -e 's/</\&lt;/g' \
+    -e 's/>/\&gt;/g' \
+    -e "s/'/\\&apos;/g"
+}
+
+# ---- Detect PIF backend (module vs YAAP native) ----
+PIF_MOD="$MODULES_DIR/playintegrityfix"
+PIF_TARGET=""
+PIF_FORMAT=""
+PIF_BACKEND_TYPE=""
+
+detect_pif_module() {
+  PIF_TARGET=""
+  PIF_FORMAT=""
+  if [ -d "$PIF_MOD" ] && [ ! -f "$PIF_MOD/disable" ]; then
+    if [ -f "$PIF_MOD/custom.pif.prop" ] || [ -f "$PIF_MOD/example.pif.prop" ]; then
+      PIF_TARGET="$PIF_MOD/custom.pif.prop"
+      PIF_FORMAT="prop"
+    elif [ -f "$PIF_MOD/custom.pif.json" ]; then
+      PIF_TARGET="$PIF_MOD/custom.pif.json"
+      PIF_FORMAT="json"
+    elif [ -f "$PIF_MOD/pif.json" ]; then
+      PIF_TARGET="$PIF_MOD/pif.json"
+      PIF_FORMAT="json"
+    fi
+  elif [ -f "$PIF_JSON_FALLBACK" ]; then
+    PIF_TARGET="$PIF_JSON_FALLBACK"
+    PIF_FORMAT="json"
+  fi
+  [ -n "$PIF_TARGET" ]
+}
+
+case "$PIF_TARGET_ENGINE" in
+  module)
+    if detect_pif_module; then
+      PIF_BACKEND_TYPE="module"
+    fi ;;
+  yaap)
+    if detect_yaap_rom; then
+      PIF_BACKEND_TYPE="yaap"
+    fi ;;
+  auto|*)
+    if detect_pif_module; then
+      PIF_BACKEND_TYPE="module"
+    elif detect_yaap_rom; then
+      PIF_BACKEND_TYPE="yaap"
+    fi ;;
+esac
+
+# ---- Pure BusyBox YAAP Built-in Fingerprint Parser ----
+BUILTIN_FP=""
+BUILTIN_SPL=""
+BUILTIN_ID=""
+BUILTIN_DEVICE=""
+BUILTIN_MODEL=""
+BUILTIN_SDK="32"
+BUILTIN_EXPIRY_YMD="unknown"
+BUILTIN_REM_DAYS=0
+NOW_EPOCH=$("$BB" date -u +%s)
+
+_extract_arsc_fields() {
+  _eaf_file="$1"
+  [ -s "$_eaf_file" ] || return 0
+  if [ -z "$BUILTIN_FP" ]; then
+    BUILTIN_FP=$("$BB" grep -oE 'google/[a-z0-9_]+/[a-z0-9_]+:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+:user/release-keys' "$_eaf_file" 2>/dev/null | "$BB" head -n 1 || true)
+  fi
+  if [ -z "$BUILTIN_FP" ]; then
+    BUILTIN_FP=$("$BB" grep -oE '[a-z0-9_]+/[a-z0-9_]+/[a-z0-9_]+:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+:user/release-keys' "$_eaf_file" 2>/dev/null | "$BB" head -n 1 || true)
+  fi
+  if [ -z "$BUILTIN_SPL" ]; then
+    BUILTIN_SPL=$("$BB" grep -oE '20[2-9][0-9]-[01][0-9]-[0-3][0-9]' "$_eaf_file" 2>/dev/null | "$BB" head -n 1 || true)
+  fi
+  if [ -z "$BUILTIN_MODEL" ]; then
+    BUILTIN_MODEL=$("$BB" grep -oE 'Pixel [A-Za-z0-9][A-Za-z0-9 ]*' "$_eaf_file" 2>/dev/null | "$BB" sed 's/[[:space:]]*$//' | "$BB" head -n 1 || true)
+  fi
+}
+
+parse_yaap_builtin_pif() {
+  BUILTIN_FP=""
+  BUILTIN_SPL=""
+  BUILTIN_ID=""
+  BUILTIN_DEVICE=""
+  BUILTIN_MODEL=""
+  BUILTIN_SDK="32"
+  BUILTIN_EXPIRY_YMD="unknown"
+  BUILTIN_REM_DAYS=0
+
+  _pyb_sig=""
+  if [ -f "$YAAP_OVERLAY_APK" ]; then
+    _pyb_sig=$("$BB" sha256sum "$YAAP_OVERLAY_APK" 2>/dev/null | "$BB" awk '{print $1}' || true)
+    [ -n "$_pyb_sig" ] || _pyb_sig=$("$BB" stat -c '%Y:%s' "$YAAP_OVERLAY_APK" 2>/dev/null || true)
+  fi
+
+  _pyb_hit=0
+  if [ -n "$_pyb_sig" ] && [ -f "$YAAP_BUILTIN_CACHE" ]; then
+    _pyb_csig="" ; _pyb_cfp="" ; _pyb_cspl="" ; _pyb_cid="" ; _pyb_cdev="" ; _pyb_cmod="" ; _pyb_csdk=""
+    while IFS= read -r _pyb_line || [ -n "$_pyb_line" ]; do
+      case "$_pyb_line" in
+        APK_SIG=*) _pyb_csig="${_pyb_line#*=}" ;;
+        BUILTIN_FP=*) _pyb_cfp="${_pyb_line#*=}" ;;
+        BUILTIN_SPL=*) _pyb_cspl="${_pyb_line#*=}" ;;
+        BUILTIN_ID=*) _pyb_cid="${_pyb_line#*=}" ;;
+        BUILTIN_DEVICE=*) _pyb_cdev="${_pyb_line#*=}" ;;
+        BUILTIN_MODEL=*) _pyb_cmod="${_pyb_line#*=}" ;;
+        BUILTIN_SDK=*) _pyb_csdk="${_pyb_line#*=}" ;;
+      esac
+    done < "$YAAP_BUILTIN_CACHE"
+    if [ "$_pyb_csig" = "$_pyb_sig" ] && [ -n "$_pyb_cfp" ] && [ -n "$_pyb_cspl" ]; then
+      BUILTIN_FP="$_pyb_cfp"
+      BUILTIN_SPL="$_pyb_cspl"
+      BUILTIN_ID="$_pyb_cid"
+      BUILTIN_DEVICE="$_pyb_cdev"
+      BUILTIN_MODEL="${_pyb_cmod:-Pixel}"
+      BUILTIN_SDK="${_pyb_csdk:-32}"
+      _pyb_hit=1
+    fi
+  fi
+
+  if [ "$_pyb_hit" = "0" ]; then
+    if [ -f "$YAAP_OVERLAY_APK" ]; then
+      _pyb_arsc="$TMP_DIR/resources.arsc"
+      rm -f "$_pyb_arsc"
+      if "$BB" unzip -p "$YAAP_OVERLAY_APK" resources.arsc > "$_pyb_arsc" 2>/dev/null && [ -s "$_pyb_arsc" ]; then
+        "$BB" strings "$_pyb_arsc" > "$TMP_DIR/arsc_u8.txt" 2>/dev/null || true
+        _extract_arsc_fields "$TMP_DIR/arsc_u8.txt"
+        if [ -z "$BUILTIN_FP" ] || [ -z "$BUILTIN_SPL" ]; then
+          "$BB" tr -d '\0' < "$_pyb_arsc" | "$BB" strings > "$TMP_DIR/arsc_u16.txt" 2>/dev/null || true
+          _extract_arsc_fields "$TMP_DIR/arsc_u16.txt"
+        fi
+      fi
+    fi
+
+    # Cross-check / fallback via cmd overlay lookup when dynamic overlay is disabled
+    if ! is_yaap_overlay_enabled && command -v cmd >/dev/null 2>&1; then
+      if [ -z "$BUILTIN_FP" ]; then
+        _pyb_lfp=$(cmd overlay lookup android android:string/cert_fp 2>/dev/null | "$BB" tr -d '\r' | "$BB" grep -oE '[a-z0-9_]+/[a-z0-9_]+/[a-z0-9_]+:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+:user/release-keys' | "$BB" head -n 1 || true)
+        [ -n "$_pyb_lfp" ] && BUILTIN_FP="$_pyb_lfp"
+      fi
+      if [ -z "$BUILTIN_SPL" ]; then
+        _pyb_lspl=$(cmd overlay lookup android android:string/cert_spl 2>/dev/null | "$BB" tr -d '\r' | "$BB" grep -oE '20[2-9][0-9]-[01][0-9]-[0-3][0-9]' | "$BB" head -n 1 || true)
+        [ -n "$_pyb_lspl" ] && BUILTIN_SPL="$_pyb_lspl"
+      fi
+      if [ -z "$BUILTIN_MODEL" ]; then
+        _pyb_lmod=$(cmd overlay lookup android android:string/cert_model 2>/dev/null | "$BB" tr -d '\r\n' || true)
+        case "$_pyb_lmod" in
+          ""|*"Error"*|*"not found"*|*"string/"*) ;;
+          *) BUILTIN_MODEL="$_pyb_lmod" ;;
+        esac
+      fi
+      _pyb_lsdk=$(cmd overlay lookup android android:string/cert_sdk 2>/dev/null | "$BB" tr -d '\r\n' || true)
+      case "$_pyb_lsdk" in
+        ""|*[!0-9]*) ;;
+        *) BUILTIN_SDK="$_pyb_lsdk" ;;
+      esac
+    fi
+
+    if [ -n "$BUILTIN_FP" ]; then
+      BUILTIN_ID=$(printf '%s' "$BUILTIN_FP" | "$BB" awk -F'/' '{print $4}')
+      BUILTIN_DEVICE=$(printf '%s' "$BUILTIN_FP" | "$BB" awk -F'/' '{split($3, a, ":"); print a[1]}')
+    fi
+    [ -n "$BUILTIN_MODEL" ] || BUILTIN_MODEL="Pixel"
+
+    if [ -n "$_pyb_sig" ] && [ -n "$BUILTIN_FP" ] && [ -n "$BUILTIN_SPL" ]; then
+      cat > "${YAAP_BUILTIN_CACHE}.tmp" << EOF
+APK_SIG=$_pyb_sig
+BUILTIN_FP=$BUILTIN_FP
+BUILTIN_SPL=$BUILTIN_SPL
+BUILTIN_ID=$BUILTIN_ID
+BUILTIN_DEVICE=$BUILTIN_DEVICE
+BUILTIN_MODEL=$BUILTIN_MODEL
+BUILTIN_SDK=$BUILTIN_SDK
+EOF
+      chmod 600 "${YAAP_BUILTIN_CACHE}.tmp"
+      mv -f "${YAAP_BUILTIN_CACHE}.tmp" "$YAAP_BUILTIN_CACHE"
+    fi
+  fi
+
+  # Compute estimated expiry & remaining days for built-in fingerprint
+  if [ -n "$BUILTIN_SPL" ]; then
+    _pyb_spl_ep=$(ymd_to_epoch "$BUILTIN_SPL")
+    if [ "$_pyb_spl_ep" -gt 0 ]; then
+      _pyb_base_ep="$_pyb_spl_ep"
+      _pyb_id_ymd=$(extract_id_ymd "$BUILTIN_ID")
+      if [ -n "$_pyb_id_ymd" ]; then
+        _pyb_id_ep=$(ymd_to_epoch "$_pyb_id_ymd")
+        if [ "$_pyb_id_ep" -gt 0 ] && [ "$_pyb_id_ep" -lt "$_pyb_base_ep" ]; then
+          _pyb_base_ep="$_pyb_id_ep"
+        fi
+      fi
+      _pyb_exp_ep=$((_pyb_base_ep + 42 * 86400))
+      BUILTIN_EXPIRY_YMD=$(epoch_to_ymd "$_pyb_exp_ep")
+      BUILTIN_REM_DAYS=$(( (_pyb_exp_ep - NOW_EPOCH) / 86400 ))
+    fi
+  else
+    BUILTIN_SPL="0000-00-00"
+  fi
+}
+
+# ---- State Persistence ----
+save_pif_state_module() {
+  cat > "${PIF_STATE_FILE}.tmp" << EOF
+PIF_BACKEND=$6
 PIF_MODEL=$1
 PIF_ID=$2
 PIF_PATCH=$3
@@ -125,43 +371,313 @@ PIF_RELEASED=$4
 PIF_EXPIRY=$5
 PIF_FORMAT=$6
 PIF_TARGET=$7
+PIF_ACTIVE_FP=$8
+PIF_ACTIVE_SPL=$3
 PIF_SYNCED=$("$BB" date '+%m-%d %H:%M')
 EOF
-  chmod 600 "$PIF_STATE_FILE"
+  chmod 600 "${PIF_STATE_FILE}.tmp"
+  mv -f "${PIF_STATE_FILE}.tmp" "$PIF_STATE_FILE"
 }
 
-# ---- Check current fingerprint expiry (skip if fresh & not forced) ----
-MARGIN_YMD=$(date_to_ymd $((PIF_EXPIRY_MARGIN_DAYS * 24)))
+save_pif_state_yaap_builtin() {
+  _syb_rel=$(extract_id_ymd "$BUILTIN_ID")
+  [ -n "$_syb_rel" ] || _syb_rel="$BUILTIN_SPL"
+  cat > "${PIF_STATE_FILE}.tmp" << EOF
+PIF_BACKEND=yaap_builtin
+PIF_MODEL=${BUILTIN_MODEL:-Pixel}
+PIF_ID=${BUILTIN_ID:-unknown}
+PIF_PATCH=${BUILTIN_SPL:-unknown}
+PIF_RELEASED=${_syb_rel:-unknown}
+PIF_EXPIRY=${BUILTIN_EXPIRY_YMD:-unknown}
+PIF_FORMAT=yaap_rro
+PIF_TARGET=android.yaap.certifiedprops.overlay
+PIF_BUILTIN_FP=${BUILTIN_FP:-}
+PIF_BUILTIN_SPL=${BUILTIN_SPL:-unknown}
+PIF_BUILTIN_ID=${BUILTIN_ID:-unknown}
+PIF_BUILTIN_MODEL=${BUILTIN_MODEL:-Pixel}
+PIF_BUILTIN_DEVICE=${BUILTIN_DEVICE:-unknown}
+PIF_BUILTIN_EXPIRY=${BUILTIN_EXPIRY_YMD:-unknown}
+PIF_BUILTIN_REM_DAYS=${BUILTIN_REM_DAYS:-0}
+PIF_ACTIVE_FP=${BUILTIN_FP:-}
+PIF_ACTIVE_SPL=${BUILTIN_SPL:-unknown}
+PIF_SYNCED=$("$BB" date '+%m-%d %H:%M')
+EOF
+  chmod 600 "${PIF_STATE_FILE}.tmp"
+  mv -f "${PIF_STATE_FILE}.tmp" "$PIF_STATE_FILE"
+}
 
-if [ "$FORCE" = "0" ] && [ -s "$PIF_TARGET" ]; then
-  _cur_exp=""
-  _cur_model=""
-  _cur_id=""
-  _cur_patch=""
-  _cur_rel=""
+save_pif_state_yaap_overlay() {
+  _syo_dev="$1"
+  _syo_fp="$2"
+  _syo_mod="$3"
+  _syo_id="$4"
+  _syo_spl="$5"
+  _syo_sdk="$6"
+  _syo_rel="$7"
+  _syo_exp="$8"
+  cat > "${PIF_STATE_FILE}.tmp" << EOF
+PIF_BACKEND=yaap_overlay
+PIF_MODEL=$_syo_mod
+PIF_ID=$_syo_id
+PIF_PATCH=$_syo_spl
+PIF_RELEASED=$_syo_rel
+PIF_EXPIRY=$_syo_exp
+PIF_FORMAT=yaap_rro
+PIF_TARGET=$YAAP_OVERLAY_ID
+PIF_BUILTIN_FP=${BUILTIN_FP:-}
+PIF_BUILTIN_SPL=${BUILTIN_SPL:-unknown}
+PIF_BUILTIN_ID=${BUILTIN_ID:-unknown}
+PIF_BUILTIN_MODEL=${BUILTIN_MODEL:-Pixel}
+PIF_BUILTIN_DEVICE=${BUILTIN_DEVICE:-unknown}
+PIF_BUILTIN_EXPIRY=${BUILTIN_EXPIRY_YMD:-unknown}
+PIF_BUILTIN_REM_DAYS=${BUILTIN_REM_DAYS:-0}
+PIF_ACTIVE_FP=$_syo_fp
+PIF_ACTIVE_SPL=$_syo_spl
+PIF_OVERLAY_DEVICE=$_syo_dev
+PIF_OVERLAY_FP=$_syo_fp
+PIF_OVERLAY_MODEL=$_syo_mod
+PIF_OVERLAY_ID=$_syo_id
+PIF_OVERLAY_SPL=$_syo_spl
+PIF_OVERLAY_SDK=$_syo_sdk
+PIF_OVERLAY_RELEASED=$_syo_rel
+PIF_OVERLAY_EXPIRY=$_syo_exp
+PIF_SYNCED=$("$BB" date '+%m-%d %H:%M')
+EOF
+  chmod 600 "${PIF_STATE_FILE}.tmp"
+  mv -f "${PIF_STATE_FILE}.tmp" "$PIF_STATE_FILE"
+}
 
-  if [ "$PIF_FORMAT" = "prop" ]; then
-    _cur_exp=$("$BB" sed -n 's/^#[[:space:]]*Estimated Expiry:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-    _cur_rel=$("$BB" sed -n 's/^#[[:space:]]*Canary Released:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-    _cur_model=$("$BB" sed -n 's/^MODEL=//p' "$PIF_TARGET" | "$BB" head -n 1)
-    _cur_id=$("$BB" sed -n 's/^ID=//p' "$PIF_TARGET" | "$BB" head -n 1)
-    _cur_patch=$("$BB" sed -n 's/^SECURITY_PATCH=//p' "$PIF_TARGET" | "$BB" head -n 1)
-  else
-    _cur_model=$("$BB" sed -n 's/.*"MODEL"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-    _cur_id=$("$BB" sed -n 's/.*"ID"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-    _cur_patch=$("$BB" sed -n 's/.*"SECURITY_PATCH"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-    if [ -f "$PIF_STATE_FILE" ]; then
-      _cur_exp=$("$BB" sed -n 's/^PIF_EXPIRY=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
-      _cur_rel=$("$BB" sed -n 's/^PIF_RELEASED=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
-    fi
+# ---- YAAP Anti-Downgrade Comparison ----
+# Returns: 0 = candidate strictly newer, 1 = older / not newer (reject), 2 = identical to built-in
+compare_with_builtin() {
+  _cwb_spl="$1"
+  _cwb_id="$2"
+  _cwb_fp="$3"
+  _cwb_cand_int=$(ymd_to_int "$_cwb_spl")
+  _cwb_bi_int=$(ymd_to_int "$BUILTIN_SPL")
+  [ -n "$_cwb_cand_int" ] || return 1
+  [ -n "$_cwb_bi_int" ] || _cwb_bi_int=0
+
+  if [ "$_cwb_cand_int" -gt "$_cwb_bi_int" ]; then
+    return 0
+  fi
+  if [ "$_cwb_cand_int" -lt "$_cwb_bi_int" ]; then
+    return 1
+  fi
+  if [ -n "$BUILTIN_FP" ] && [ "$_cwb_fp" = "$BUILTIN_FP" ]; then
+    return 2
+  fi
+  if [ -n "$BUILTIN_ID" ] && [ "$_cwb_id" = "$BUILTIN_ID" ]; then
+    return 2
+  fi
+  _cwb_cid_ymd=$(extract_id_ymd "$_cwb_id")
+  _cwb_bid_ymd=$(extract_id_ymd "$BUILTIN_ID")
+  if [ -n "$_cwb_cid_ymd" ] && [ -n "$_cwb_bid_ymd" ] && \
+     [ "$(ymd_to_int "$_cwb_cid_ymd")" -gt "$(ymd_to_int "$_cwb_bid_ymd")" ] && \
+     [ "$BUILTIN_REM_DAYS" -le "$PIF_EXPIRY_MARGIN_DAYS" ]; then
+    return 0
+  fi
+  return 1
+}
+
+# ---- Apply YAAP Dynamic Fabricated RRO ----
+apply_yaap_overlay() {
+  _ayo_dev="$1"
+  _ayo_fp="$2"
+  _ayo_mod="$3"
+  _ayo_spl="$4"
+  _ayo_sdk="${5:-32}"
+
+  if ! command -v cmd >/dev/null 2>&1; then
+    log "ERROR: Android 'cmd' binary not found; cannot fabricate dynamic overlay"
+    return 1
   fi
 
-  if [ -n "$_cur_exp" ] && [ "$_cur_exp" \> "$MARGIN_YMD" ]; then
-    save_pif_state "${_cur_model:-Pixel}" "${_cur_id:-unknown}" "${_cur_patch:-unknown}" "${_cur_rel:-unknown}" "$_cur_exp" "$PIF_FORMAT" "$PIF_TARGET"
-    log "Current PIF fingerprint still fresh (${_cur_model:-Pixel} ${_cur_id:-}, exp $_cur_exp > margin $MARGIN_YMD); skipping."
+  _ayo_xml="$TMP_DIR/yaap_pif.xml"
+  _ayo_e_dev=$(xml_escape "$_ayo_dev")
+  _ayo_e_fp=$(xml_escape "$_ayo_fp")
+  _ayo_e_mod=$(xml_escape "$_ayo_mod")
+  _ayo_e_spl=$(xml_escape "$_ayo_spl")
+  _ayo_e_sdk=$(xml_escape "$_ayo_sdk")
+
+  # Self-closing <item ... /> tags are strictly required by Android OverlayManagerShellCommand
+  cat > "$_ayo_xml" << EOF
+<overlay>
+    <item target="string/cert_device" value="$_ayo_e_dev" />
+    <item target="string/cert_fp" value="$_ayo_e_fp" />
+    <item target="string/cert_model" value="$_ayo_e_mod" />
+    <item target="string/cert_manufacturer" value="Google" />
+    <item target="string/cert_spl" value="$_ayo_e_spl" />
+    <item target="string/cert_sdk" value="$_ayo_e_sdk" />
+</overlay>
+EOF
+
+  if ! cmd overlay fabricate --target android --name "$YAAP_OVERLAY_NAME" --file "$_ayo_xml" >/dev/null 2>&1; then
+    log "ERROR: cmd overlay fabricate failed"
+    return 1
+  fi
+  if ! cmd overlay enable --user 0 "$YAAP_OVERLAY_ID" >/dev/null 2>&1; then
+    log "ERROR: cmd overlay enable failed for $YAAP_OVERLAY_ID"
+    return 1
+  fi
+  cmd overlay set-priority --user 0 "$YAAP_OVERLAY_ID" highest >/dev/null 2>&1 || true
+
+  # Verify overlay took effect in Android resource lookup
+  _ayo_active_fp=$(cmd overlay lookup android android:string/cert_fp 2>/dev/null | "$BB" tr -d '\r' || true)
+  case "$_ayo_active_fp" in
+    *"$_ayo_fp"*) ;;
+    *)
+      log "ERROR: YAAP overlay lookup verification failed (got: ${_ayo_active_fp:-empty})"
+      return 1 ;;
+  esac
+
+  restart_gms_vending
+  return 0
+}
+
+# ---- Handle explicit --restore-builtin ----
+if [ "$RESTORE_BUILTIN" = "1" ]; then
+  if [ "$PIF_BACKEND_TYPE" != "yaap" ] && ! detect_yaap_rom; then
+    log "Not running on YAAP native PIF backend; nothing to restore."
     exit 0
   fi
-  log "PIF fingerprint needs refresh (exp=${_cur_exp:-unknown}, margin=$MARGIN_YMD)"
+  disable_yaap_overlay 1
+  parse_yaap_builtin_pif
+  save_pif_state_yaap_builtin
+  log "Restored YAAP built-in fingerprint ($BUILTIN_MODEL / $BUILTIN_ID, SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d)."
+  exit 0
+fi
+
+# ---- Handle AUTO_SYNC_PIF=0 ----
+if [ "$FORCE" = "0" ] && [ "$AUTO_SYNC_PIF" != "1" ]; then
+  if [ "$PIF_BACKEND_TYPE" = "yaap" ] && is_yaap_overlay_enabled; then
+    disable_yaap_overlay 1
+    parse_yaap_builtin_pif
+    save_pif_state_yaap_builtin
+    log "AUTO_SYNC_PIF=0: disabled YAAP dynamic overlay and restored ROM built-in fingerprint."
+  fi
+  exit 0
+fi
+
+if [ -z "$PIF_BACKEND_TYPE" ]; then
+  if [ "$FORCE" = "1" ]; then
+    log "WARN: No active PlayIntegrityFork / PlayIntegrityFix module or YAAP native PIF detected"
+    exit 1
+  fi
+  exit 0
+fi
+
+# ---- Pre-fetch checks by backend ----
+MARGIN_YMD=$(date_to_ymd $((PIF_EXPIRY_MARGIN_DAYS * 24)))
+
+if [ "$PIF_BACKEND_TYPE" = "module" ]; then
+  if [ "$FORCE" = "0" ] && [ -s "$PIF_TARGET" ]; then
+    _cur_exp="" ; _cur_model="" ; _cur_id="" ; _cur_patch="" ; _cur_rel="" ; _cur_fp=""
+    if [ "$PIF_FORMAT" = "prop" ]; then
+      _cur_exp=$("$BB" sed -n 's/^#[[:space:]]*Estimated Expiry:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_rel=$("$BB" sed -n 's/^#[[:space:]]*Canary Released:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_model=$("$BB" sed -n 's/^MODEL=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_id=$("$BB" sed -n 's/^ID=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_patch=$("$BB" sed -n 's/^SECURITY_PATCH=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_fp=$("$BB" sed -n 's/^FINGERPRINT=//p' "$PIF_TARGET" | "$BB" head -n 1)
+    else
+      _cur_model=$("$BB" sed -n 's/.*"MODEL"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_id=$("$BB" sed -n 's/.*"ID"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_patch=$("$BB" sed -n 's/.*"SECURITY_PATCH"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      _cur_fp=$("$BB" sed -n 's/.*"FINGERPRINT"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      if [ -f "$PIF_STATE_FILE" ]; then
+        _cur_exp=$("$BB" sed -n 's/^PIF_EXPIRY=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
+        _cur_rel=$("$BB" sed -n 's/^PIF_RELEASED=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
+      fi
+    fi
+
+    if [ -n "$_cur_exp" ] && [ "$_cur_exp" \> "$MARGIN_YMD" ]; then
+      save_pif_state_module "${_cur_model:-Pixel}" "${_cur_id:-unknown}" "${_cur_patch:-unknown}" "${_cur_rel:-unknown}" "$_cur_exp" "$PIF_FORMAT" "$PIF_TARGET" "${_cur_fp:-}"
+      log "Current PIF fingerprint still fresh (${_cur_model:-Pixel} ${_cur_id:-}, exp $_cur_exp > margin $MARGIN_YMD); skipping."
+      exit 0
+    fi
+    log "PIF fingerprint needs refresh (exp=${_cur_exp:-unknown}, margin=$MARGIN_YMD)"
+  fi
+else
+  # ---- YAAP Native PIF Stage 1 & 2 (Built-in inspection + Anti-downgrade + Cache check) ----
+  parse_yaap_builtin_pif
+
+  OVERLAY_ACTIVE=0
+  if is_yaap_overlay_enabled; then
+    OVERLAY_ACTIVE=1
+  fi
+
+  # Read cached dynamic overlay fields from pif_state.env
+  CACHE_DEV="" ; CACHE_FP="" ; CACHE_MOD="" ; CACHE_ID="" ; CACHE_SPL="" ; CACHE_SDK="32" ; CACHE_REL="" ; CACHE_EXP=""
+  if [ -f "$PIF_STATE_FILE" ]; then
+    while IFS= read -r _cs_line || [ -n "$_cs_line" ]; do
+      case "$_cs_line" in
+        PIF_OVERLAY_DEVICE=*) CACHE_DEV="${_cs_line#*=}" ;;
+        PIF_OVERLAY_FP=*) CACHE_FP="${_cs_line#*=}" ;;
+        PIF_OVERLAY_MODEL=*) CACHE_MOD="${_cs_line#*=}" ;;
+        PIF_OVERLAY_ID=*) CACHE_ID="${_cs_line#*=}" ;;
+        PIF_OVERLAY_SPL=*) CACHE_SPL="${_cs_line#*=}" ;;
+        PIF_OVERLAY_SDK=*) CACHE_SDK="${_cs_line#*=}" ;;
+        PIF_OVERLAY_RELEASED=*) CACHE_REL="${_cs_line#*=}" ;;
+        PIF_OVERLAY_EXPIRY=*) CACHE_EXP="${_cs_line#*=}" ;;
+      esac
+    done < "$PIF_STATE_FILE"
+  fi
+
+  CACHE_REM_DAYS=-9999
+  if [ -n "$CACHE_EXP" ]; then
+    _cache_exp_ep=$(ymd_to_epoch "$CACHE_EXP")
+    [ "$_cache_exp_ep" -gt 0 ] && CACHE_REM_DAYS=$(( (_cache_exp_ep - NOW_EPOCH) / 86400 ))
+  fi
+
+  if [ "$FORCE" = "0" ]; then
+    if [ "$BUILTIN_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
+      # Stage 1: Built-in fingerprint is fresh
+      if [ "$OVERLAY_ACTIVE" = "1" ]; then
+        _cache_spl_int=$(ymd_to_int "$CACHE_SPL")
+        _bi_spl_int=$(ymd_to_int "$BUILTIN_SPL")
+        if [ -n "$_cache_spl_int" ] && [ -n "$_bi_spl_int" ] && \
+           [ "$_cache_spl_int" -gt "$_bi_spl_int" ] && \
+           [ "$CACHE_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
+          save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "${CACHE_ID:-unknown}" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "$CACHE_EXP"
+          log "YAAP dynamic overlay (SPL=$CACHE_SPL, rem=${CACHE_REM_DAYS}d) is newer than built-in (SPL=$BUILTIN_SPL) and healthy; keeping overlay."
+          exit 0
+        else
+          disable_yaap_overlay 0
+          save_pif_state_yaap_builtin
+          log "YAAP built-in fingerprint (SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d) is fresh (>= dynamic cache), disabled dynamic override and skipped fetch."
+          exit 0
+        fi
+      else
+        save_pif_state_yaap_builtin
+        log "YAAP built-in fingerprint ($BUILTIN_MODEL, SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d > margin ${PIF_EXPIRY_MARGIN_DAYS}d) is fresh; using built-in (0 network requests)."
+        exit 0
+      fi
+    else
+      # Stage 2: Built-in is expiring/expired; check if cached dynamic overlay is fresh and newer
+      if [ -n "$CACHE_FP" ] && [ -n "$CACHE_SPL" ] && [ "$CACHE_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
+        _cache_cmp=0
+        compare_with_builtin "$CACHE_SPL" "$CACHE_ID" "$CACHE_FP" || _cache_cmp=$?
+        if [ "$_cache_cmp" = "0" ]; then
+          if [ "$OVERLAY_ACTIVE" = "1" ]; then
+            save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "${CACHE_ID:-unknown}" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "$CACHE_EXP"
+            log "Cached YAAP dynamic overlay (SPL=$CACHE_SPL, exp=$CACHE_EXP) is fresh and newer than built-in ($BUILTIN_SPL); skipping fetch."
+            exit 0
+          elif [ -n "$CACHE_DEV" ]; then
+            log "YAAP dynamic overlay was disabled (e.g. after reboot); restoring cached overlay offline..."
+            if apply_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "$CACHE_SPL" "${CACHE_SDK:-32}"; then
+              save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "${CACHE_ID:-unknown}" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "$CACHE_EXP"
+              log "SUCCESS: Restored cached YAAP dynamic overlay offline ($CACHE_MOD / $CACHE_ID, SPL=$CACHE_SPL)."
+              exit 0
+            fi
+          fi
+        fi
+      fi
+      log "YAAP built-in fingerprint expiring/expired (SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d <= margin ${PIF_EXPIRY_MARGIN_DAYS}d); fetching official Google Canary..."
+    fi
+  else
+    log "Force PIF sync requested on YAAP (built-in SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d); fetching official Google Canary with anti-downgrade guard..."
+  fi
 fi
 
 # ---- Step 1: Discover active Pixel Beta/Canary devices from Google ----
@@ -219,7 +735,7 @@ _dev_count=$("$BB" wc -l < "$DEV_PAIRS")
 _rand_hex=$("$BB" hexdump -n 2 -e '1/2 "%u"' /dev/urandom 2>/dev/null || echo 1)
 _start=$(( (_rand_hex % _dev_count) + 1 ))
 
-DEVICE="" ; MODEL="" ; PRODUCT="" ; ID="" ; INCREMENTAL="" ; FI_URL="" ; CANARY_YM="" ; REL_TRACK=""
+DEVICE="" ; MODEL="" ; PRODUCT="" ; ID="" ; INCREMENTAL="" ; FI_URL="" ; CANARY_YM=""
 _idx=0
 while [ "$_idx" -lt "$_dev_count" ] && [ "$_idx" -lt 6 ]; do
   _line_no=$(( ((_start - 1 + _idx) % _dev_count) + 1 ))
@@ -267,16 +783,16 @@ if [ -n "$FI_URL" ]; then
   "$BB" wget -S --spider -T 10 --no-check-certificate "$FI_URL" > "$TMP_DIR/headers.txt" 2>&1 || true
   _lm=$("$BB" grep -i 'Last-Modified:' "$TMP_DIR/headers.txt" | "$BB" head -n 1 | "$BB" sed 's/.*[Ll]ast-[Mm]odified:[[:space:]]*//; s/\r//g' || true)
   if [ -n "$_lm" ]; then
-    _parsed=$("$BB" date -D '%a, %d %b %Y %H:%M:%S %Z' -d "$_lm" '+%Y-%m-%d' 2>/dev/null || true)
+    _parsed=$("$BB" date -D '%a, %d %b %Y %H:%M:%S %Z' -d "$_lm" '+%Y-%m-%d' 2>/dev/null || \
+              "$BB" date -u -d "$_lm" '+%Y-%m-%d' 2>/dev/null || true)
     [ -n "$_parsed" ] && CANARY_REL_DATE="$_parsed"
   fi
 fi
 
-_rel_epoch=$("$BB" date -u -D '%Y-%m-%d' -d "$CANARY_REL_DATE" '+%s' 2>/dev/null || "$BB" date -u +%s)
+_rel_epoch=$(ymd_to_epoch "$CANARY_REL_DATE")
+[ "$_rel_epoch" -gt 0 ] || _rel_epoch="$NOW_EPOCH"
 _exp_epoch=$((_rel_epoch + 60 * 60 * 24 * 42))
-CANARY_EXP_DATE=$("$BB" date -u -d "@$_exp_epoch" '+%Y-%m-%d' 2>/dev/null || \
-  "$BB" date -u -D %s -d "$_exp_epoch" '+%Y-%m-%d' 2>/dev/null || \
-  date_to_ymd $((42 * 24)))
+CANARY_EXP_DATE=$(epoch_to_ymd "$_exp_epoch")
 
 # ---- Step 5: Fetch official Pixel Security Patch level ----
 SECURITY_PATCH=""
@@ -304,18 +820,45 @@ esac
 FINGERPRINT="google/${PRODUCT}/${DEVICE}:CANARY/${ID}/${INCREMENTAL}:user/release-keys"
 log "Fetched official Google Canary: $MODEL ($PRODUCT) | $ID | patch=$SECURITY_PATCH | exp=$CANARY_EXP_DATE"
 
-# ---- Step 7: Preserve existing advanced spoof settings ----
+# ---- Step 7A: YAAP Native Dynamic RRO Backend (with strict anti-downgrade gate) ----
+if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
+  _cmp_rc=0
+  compare_with_builtin "$SECURITY_PATCH" "$ID" "$FINGERPRINT" || _cmp_rc=$?
+
+  if [ "$_cmp_rc" = "2" ]; then
+    disable_yaap_overlay 0
+    save_pif_state_yaap_builtin
+    log "Google Canary matches YAAP built-in ($BUILTIN_ID, SPL=$BUILTIN_SPL); keeping built-in without redundant overlay."
+    exit 0
+  elif [ "$_cmp_rc" != "0" ]; then
+    disable_yaap_overlay 0
+    save_pif_state_yaap_builtin
+    log "Anti-downgrade: Google Canary SPL ($SECURITY_PATCH, ID=$ID) is not newer than YAAP built-in ($BUILTIN_SPL, ID=$BUILTIN_ID); keeping built-in."
+    exit 0
+  fi
+
+  _yaap_sdk="${BUILTIN_SDK:-32}"
+  if ! apply_yaap_overlay "$DEVICE" "$FINGERPRINT" "$MODEL" "$SECURITY_PATCH" "$_yaap_sdk"; then
+    log "ERROR: Failed to apply YAAP dynamic RRO overlay"
+    exit 1
+  fi
+  save_pif_state_yaap_overlay "$DEVICE" "$FINGERPRINT" "$MODEL" "$ID" "$SECURITY_PATCH" "$_yaap_sdk" "$CANARY_REL_DATE" "$CANARY_EXP_DATE"
+  log "SUCCESS: Applied YAAP dynamic RRO overlay ($MODEL / $ID, SPL=$SECURITY_PATCH > built-in $BUILTIN_SPL, exp=$CANARY_EXP_DATE)"
+  exit 0
+fi
+
+# ---- Step 7B: PlayIntegrityFork / PlayIntegrityFix module backend ----
 read_adv() {
-  _k="$1" _def="$2" _v=""
+  _ra_k="$1" _ra_def="$2" _ra_v=""
   if [ -f "$PIF_TARGET" ]; then
     if [ "$PIF_FORMAT" = "prop" ]; then
-      _v=$("$BB" sed -n "s/^${_k}=\([01]\).*/\1/p" "$PIF_TARGET" | "$BB" head -n 1)
+      _ra_v=$("$BB" sed -n "s/^${_ra_k}=\([01]\).*/\1/p" "$PIF_TARGET" | "$BB" head -n 1)
     else
-      _v=$("$BB" sed -n "s/.*\"${_k}\"[[:space:]]*:[[:space:]]*\([01truefals]*\).*/\1/p" "$PIF_TARGET" | "$BB" head -n 1)
-      case "$_v" in true) _v=1 ;; false) _v=0 ;; 0|1) ;; *) _v="" ;; esac
+      _ra_v=$("$BB" sed -n "s/.*\"${_ra_k}\"[[:space:]]*:[[:space:]]*\([01truefals]*\).*/\1/p" "$PIF_TARGET" | "$BB" head -n 1)
+      case "$_ra_v" in true) _ra_v=1 ;; false) _ra_v=0 ;; 0|1) ;; *) _ra_v="" ;; esac
     fi
   fi
-  echo "${_v:-$_def}"
+  echo "${_ra_v:-$_ra_def}"
 }
 
 spoofBuild=$(read_adv spoofBuild 1)
@@ -396,13 +939,8 @@ fi
 
 chmod 600 "${PIF_TARGET}.tmp"
 mv -f "${PIF_TARGET}.tmp" "$PIF_TARGET"
-save_pif_state "$MODEL" "$ID" "$SECURITY_PATCH" "$CANARY_REL_DATE" "$CANARY_EXP_DATE" "$PIF_FORMAT" "$PIF_TARGET"
+save_pif_state_module "$MODEL" "$ID" "$SECURITY_PATCH" "$CANARY_REL_DATE" "$CANARY_EXP_DATE" "$PIF_FORMAT" "$PIF_TARGET" "$FINGERPRINT"
 
-# Restart GMS unstable & Play Store cleanly so new fingerprint takes effect immediately
-for _proc in com.google.android.gms.unstable com.android.vending; do
-  _pids=$(pidof "$_proc" 2>/dev/null || true)
-  [ -n "$_pids" ] && kill -9 $_pids 2>/dev/null || true
-done
-
+restart_gms_vending
 log "SUCCESS: Updated $PIF_TARGET ($MODEL / $ID, exp $CANARY_EXP_DATE, preserved spoofProvider=$spoofProvider spoofVendingFinger=$spoofVendingFinger)"
 exit 0

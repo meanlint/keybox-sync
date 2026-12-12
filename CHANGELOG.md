@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.4.0
+- **YAAP 16/17 Native Dual-Engine Support (Zero Zygisk / Zero TEESimulator / Zero TrickyStore / Zero PIF Module Required)**:
+  - **YAAP Native Keybox (`TARGET_ENGINE="yaap"` or `auto`)**: writes validated `keybox.xml` (checking `<NumberOfKeyboxes>`, `ecdsa` & `rsa` PEM keys/certs) directly into `Settings.Secure.keybox_data` with read-back verification, local mirror sync (`/data/adb/keybox_sync/yaap_keybox.xml`), double-hook conflict warnings, and clean `gms.unstable` + `com.android.vending` restart
+  - **YAAP Native PIF Dynamic RRO (`PIF_TARGET_ENGINE="auto"|"yaap"`)**:
+    - Pure BusyBox parser extracts YAAP's built-in fingerprint (`cert_fp`, `cert_spl`, model, device) directly from `/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk` (`resources.arsc`, UTF-8 & UTF-16LE) with SHA-256 hash caching
+    - **Smart Lifecycle & Strict Anti-Downgrade Guard**: skips network fetches and disables stale dynamic overlays when the ROM's built-in fingerprint is fresh (or newly updated via YAAP OTA); when built-in is expiring, fetches official Google Pixel Canary and only applies a mountless dynamic RRO (`cmd overlay fabricate --target android --name yaap_pif_dynamic --file ...`) if strictly newer than the built-in fingerprint
+    - Offline boot recovery & instant clean rollback via `--pif-restore-builtin`, `AUTO_SYNC_PIF=0`, or module uninstall (`cmd overlay disable --user 0 com.android.shell:yaap_pif_dynamic`)
+- **WebUI & Status Upgrades**:
+  - Added `YAAP Native (Settings.Secure)` Keybox engine option and `PIF_TARGET_ENGINE` selector
+  - Added YAAP PIF comparison card showing ROM built-in fingerprint vs active source, plus one-tap **"还原原生指纹"** restore button when dynamic overlay is active
+  - Compact `module.prop` description formatting for YAAP (e.g. `✅ [YAAP] TAKR #62 (exp 12-21) · PIF: Built-in (10-05)`)
+- Added CLI flag: `sync.sh --pif-restore-builtin`
+
 ## v1.3.0
 - **Standalone Official Google PIF Fingerprint Auto-Sync (`pif_sync.sh`, enabled by default: `AUTO_SYNC_PIF=1`)**:
   - Fetches latest official Pixel Canary fingerprints directly from Google (`developer.android.com` + `flash.android.com` + `source.android.com`) using pure BusyBox — zero 3rd-party relays, zero dependency on `autopif4.sh`

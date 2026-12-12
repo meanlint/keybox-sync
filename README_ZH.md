@@ -4,19 +4,26 @@
 
 一个**极简、单一职责、零副作用**的 KernelSU / BakaSU / SukiSU / APatch / Magisk 模块，专门负责自动同步并维护有效的 `keybox.xml` 与 Google 官方 PIF 指纹。
 
-> **设计原则**：只做“检查并同步 Keybox 与官方 PIF 指纹”这一件事——**不改任何系统属性（`resetprop`）、不动 `vbmeta.digest`、不覆写 HMA 配置、不挂载任何系统分区（0 Mount）**，彻底避免与原生 `TEESimulator v4.0` / `TrickyStore` / `PlayIntegrityFork` 发生配置冲突。
+> **设计原则**：只做“检查并同步 Keybox 与官方 PIF 指纹”这一件事——**不改任何系统属性（`resetprop`）、不动 `vbmeta.digest`、不覆写 HMA 配置、不挂载任何系统分区（0 Mount）**。既兼容 `TEESimulator` / `TrickyStore` + `PlayIntegrityFork` 组合，也支持在 **YAAP 16/17 上独立运行，免 Zygisk / 免额外伪装模块**直接驱动系统原生双引擎。
 
 ---
 
 ## 核心特性
 
-* **独立直连 Google 官方自动拉取 PIF 指纹（v1.3.0，默认开启 `AUTO_SYNC_PIF=1`）**：
+* **YAAP 16/17 原生双伪装引擎支持（v1.4.0，免 Zygisk / 免额外伪装模块）**：
+  * **原生 Keybox（`Settings.Secure.keybox_data`）**：在 YAAP 上未安装 `TEESimulator` / `TrickyStore` 时自动启用（或手动设 `TARGET_ENGINE="yaap"`）；严格校验 `KeyProviderManager` 所需 XML 结构（`<NumberOfKeyboxes>` + `ecdsa`/`rsa` PEM），写入后执行回读校验并维护本地镜像，检测到并存模块时主动告警防双层 Hook 冲突。
+  * **原生 PIF 智能比对与防倒退（0 挂载动态 RRO）**：
+    * 纯 BusyBox 解析 `/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk`（支持 UTF-8 / UTF-16LE `resources.arsc` 与 SHA-256 缓存）；
+    * ROM 内置指纹新鲜时**0 网络请求直接复用原生**，YAAP OTA 升级后自动禁用旧动态覆盖让位给新版内置指纹；
+    * 仅当内置指纹临期/过期且 Google 最新 Canary 指纹严格更新时，通过 `cmd overlay fabricate --file` 注册 0 挂载运行时 RRO（`com.android.shell:yaap_pif_dynamic`），严防指纹倒退；
+    * 支持在 WebUI 一键点击 **「还原原生指纹」**、命令行 `--pif-restore-builtin`、关闭 `AUTO_SYNC_PIF=0` 或卸载模块时无损回退原生。
+* **独立直连 Google 官方自动拉取 PIF 指纹（默认开启 `AUTO_SYNC_PIF=1`）**：
   * 纯 BusyBox 直连 Google 官方服务器（`developer.android.com` + `flash.android.com` + `source.android.com`）抓取最新 Pixel Canary 指纹与安全补丁，**不依赖任何第三方中转或 `autopif4.sh`**；
-  * 自动兼容 **`PlayIntegrityFork`（`custom.pif.prop`）** 与 **`PlayIntegrityFix` / `PIF-Inject` / `PIF-Next`（`pif.json` / `custom.pif.json`）**，**完整保留你原有的 `spoofProvider` / `spoofVendingFinger` 等高级选项**；
+  * 自动兼容 **`PlayIntegrityFork`（`custom.pif.prop`）**、**`PlayIntegrityFix` / `PIF-Inject` / `PIF-Next`（`pif.json` / `custom.pif.json`）**（完整保留原有 `spoof*` 选项）以及 **YAAP 原生动态 RRO**；
   * 默认距估算到期不足 **3 天**时自动更新并重启 GMS/Play 商店进程即时生效；也支持在 WebUI 中一键手动拉取。
-* **内置极简原生 WebUI（仅 ~12 KB，0 外部依赖）**：
+* **内置极简原生 WebUI（仅 ~15 KB，0 外部依赖）**：
   * 直接在 KernelSU / BakaSU / SukiSU / APatch / MMRL 管理器里点击模块 **WebUI** 打开；
-  * **一键切换三种轮换模式**（`追新 newest` / `全强制 always` / `保守 healthy`），可视化调节检查间隔、目标引擎、自定义 URL，一键触发同步并查看实时日志。
+  * **一键切换三种轮换模式**（`追新 newest` / `全强制 always` / `保守 healthy`），YAAP 下展示 ROM 内置 vs 当前生效来源双行对比及一键还原按钮，可视化调节检查间隔、目标引擎、自定义 URL 并查看实时日志。
 * **0 唤醒休眠 + 亮屏 ≤5 分钟自动补检**：
   * 后台守护采用 `sleep 300` 步进 + 挂钟时间对比：息屏进入 Deep Sleep 时完全暂停、**整晚 0 次唤醒、0 待机耗电**；隔夜解锁亮屏后最多 5 分钟内即自动补检 Google CRL / Catalog。
 * **分层极速防吊销**：
@@ -29,10 +36,11 @@
 * **Action 一键强刷**：在管理器里点击模块 **Action** 按钮默认强制拉取最新有效 Keybox（可通过 `FORCE_ON_ACTION=0` 改为按需检查）。
 * **安全同步 Specter 上游源**：每 24h 或拉取失败时，从 [`dpejoh/specter`](https://github.com/dpejoh/specter) 的 `src/lib/constants.sh` **白名单正则提取**最新 URL 与解码字母表（绝不 `eval`/`source` 远程代码），上游换域名可自动跟进。
 * **零依赖纯 Shell**：完全基于 Root 管理器自带的 `busybox`（原生 TLS `wget` + `awk` + `od` + `base64`），不依赖 Termux、`curl`、`openssl` 或 `jq`。
-* **双引擎自动适配**：
+* **多引擎自动适配**：
   * `TEESimulator`（原版 v4.0）→ `/data/adb/teesim/keybox.xml`
   * `TrickyStore` / `TEESimulator-RS` → `/data/adb/tricky_store/keybox.xml`
-* **状态直观可见**：自动更新 `module.prop` 描述，如 `✅ TAKR #62 (exp 2026-12-21) · CRL ok 12-12 19:00`。
+  * **YAAP 16/17 原生引擎** → `Settings.Secure.keybox_data` + `com.android.shell:yaap_pif_dynamic`（动态 RRO）
+* **状态直观可见**：自动更新 `module.prop` 描述，如 `✅ TAKR #62 (exp 2026-12-21) · CRL ok 12-12 19:00` 或 `✅ [YAAP] TAKR #62 (exp 12-21) · PIF: Built-in (10-05)`。
 
 ---
 
@@ -41,7 +49,8 @@
 1. 前往 [Releases](https://github.com/meanlint/keybox-sync/releases) 下载最新 `KeyboxSync-vX.Y.Z.zip`。
 2. 在 KernelSU / BakaSU / SukiSU / APatch / Magisk 管理器中刷入并重启。
 3. 推荐极简零冲突组合：
-   * **原版 [`JingMatrix/TEESimulator`](https://github.com/JingMatrix/TEESimulator)** + **`KeyboxSync`** + **`PlayIntegrityFork`**
+   * **YAAP 16/17 纯净免 Zygisk 组合**：**仅刷入 `KeyboxSync`**（自动托管 YAAP 原生 Keybox 与动态 RRO PIF，无需 TEESimulator / TrickyStore / PlayIntegrityFork）
+   * **通用 ROM 组合**：**原版 [`JingMatrix/TEESimulator`](https://github.com/JingMatrix/TEESimulator)** + **`KeyboxSync`** + **`PlayIntegrityFork`**
 
 ---
 
@@ -50,8 +59,11 @@
 安装后配置文件位于 `/data/adb/keybox_sync/config.env`（模块升级时自动保留）：
 
 ```sh
-# 目标引擎: auto | teesim | tricky_store | both
+# 目标 Keybox 引擎: auto | teesim | tricky_store | both | yaap
 TARGET_ENGINE="auto"
+
+# 目标 PIF 后端: auto | module | yaap
+PIF_TARGET_ENGINE="auto"
 
 # 轮换策略: newest (默认，上游有更新就自动换) | always (每次都强拉) | healthy (仅失效/临期才换)
 ROTATE_MODE="newest"
@@ -105,6 +117,9 @@ su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --force"
 # 单独检查/强制拉取官方 PIF 指纹
 su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-only"
 su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-force"
+
+# 还原 YAAP ROM 原生内置指纹（禁用动态 RRO 覆盖层）
+su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-restore-builtin"
 
 # 查看同步日志
 su -c "cat /data/adb/keybox_sync/sync.log"

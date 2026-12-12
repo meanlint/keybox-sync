@@ -1,21 +1,28 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.3.0)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.0)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
 set -eu
 
 MODDIR=${0%/*}
-STATE_DIR="/data/adb/keybox_sync"
+STATE_DIR="${KEYBOX_SYNC_STATE_DIR:-/data/adb/keybox_sync}"
+MODULES_DIR="${KEYBOX_SYNC_MODULES_DIR:-/data/adb/modules}"
+TEESIM_DIR="${KEYBOX_SYNC_TEESIM_DIR:-/data/adb/teesim}"
+TRICKY_DIR="${KEYBOX_SYNC_TRICKY_DIR:-/data/adb/tricky_store}"
+YAAP_OVERLAY_APK="${KEYBOX_SYNC_YAAP_APK:-/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk}"
 CONFIG_FILE="$STATE_DIR/config.env"
 UPSTREAM_CACHE="$STATE_DIR/upstream.env"
 STATE_FILE="$STATE_DIR/state.env"
+PIF_STATE_FILE="$STATE_DIR/pif_state.env"
+YAAP_KEYBOX_MIRROR="$STATE_DIR/yaap_keybox.xml"
 LOG_FILE="$STATE_DIR/sync.log"
 LOCK_DIR="$STATE_DIR/sync.lock"
 TMP_DIR="$STATE_DIR/tmp.$$"
 
 # ---- Defaults ----
 TARGET_ENGINE="auto"
+PIF_TARGET_ENGINE="auto"
 ROTATE_MODE="newest"
 CRL_CHECK_INTERVAL=1800
 CATALOG_CHECK_INTERVAL=21600
@@ -45,6 +52,7 @@ SYNC_UPSTREAM_NOW=0
 SET_MODE_VAL=""
 PIF_ONLY=0
 PIF_FORCE=0
+PIF_RESTORE_BUILTIN=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -56,6 +64,7 @@ while [ $# -gt 0 ]; do
     --sync-upstream) SYNC_UPSTREAM_NOW=1 ;;
     --pif-only) PIF_ONLY=1 ;;
     --pif-force) PIF_ONLY=1; PIF_FORCE=1 ;;
+    --pif-restore-builtin) PIF_ONLY=1; PIF_RESTORE_BUILTIN=1 ;;
     --set-mode)
       shift
       SET_MODE_VAL="${1:-}" ;;
@@ -122,7 +131,9 @@ load_config() {
     val=$(printf '%s' "$val" | "$BB" sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'\''\(.*\)'\''$/\1/')
     case "$key" in
       TARGET_ENGINE)
-        case "$val" in auto|teesim|tricky_store|both) TARGET_ENGINE="$val" ;; esac ;;
+        case "$val" in auto|teesim|tricky_store|both|yaap) TARGET_ENGINE="$val" ;; esac ;;
+      PIF_TARGET_ENGINE)
+        case "$val" in auto|module|yaap) PIF_TARGET_ENGINE="$val" ;; esac ;;
       ROTATE_MODE)
         case "$val" in newest|always|healthy) ROTATE_MODE="$val" ;; esac ;;
       CRL_CHECK_INTERVAL)
@@ -248,29 +259,70 @@ sync_upstream_defs() {
   fi
 }
 
-# ---- Resolve active keystore target path(s) ----
-resolve_targets() {
-  _targets=""
+# ---- Environment & active keystore engine resolution ----
+has_active_teesim() {
+  ([ -d "$MODULES_DIR/teesim" ] && [ ! -f "$MODULES_DIR/teesim/disable" ]) || \
+  ([ -d "$MODULES_DIR/teesimulator" ] && [ ! -f "$MODULES_DIR/teesimulator/disable" ])
+}
+
+has_active_tricky_store() {
+  [ -d "$MODULES_DIR/tricky_store" ] && [ ! -f "$MODULES_DIR/tricky_store/disable" ]
+}
+
+detect_yaap_rom() {
+  [ -f "$YAAP_OVERLAY_APK" ] && return 0
+  if command -v cmd >/dev/null 2>&1; then
+    cmd overlay list android 2>/dev/null | "$BB" grep -qF -- "android.yaap.certifiedprops.overlay" && return 0
+  fi
+  return 1
+}
+
+ACTIVE_ENGINE=""
+TARGETS=""
+
+resolve_engine_and_targets() {
+  ACTIVE_ENGINE=""
+  TARGETS=""
   case "$TARGET_ENGINE" in
     teesim)
-      _targets="/data/adb/teesim/keybox.xml" ;;
+      ACTIVE_ENGINE="teesim"
+      TARGETS="$TEESIM_DIR/keybox.xml" ;;
     tricky_store)
-      _targets="/data/adb/tricky_store/keybox.xml" ;;
+      ACTIVE_ENGINE="tricky_store"
+      TARGETS="$TRICKY_DIR/keybox.xml" ;;
     both)
-      [ -d /data/adb/teesim ] && _targets="$_targets /data/adb/teesim/keybox.xml"
-      [ -d /data/adb/tricky_store ] && _targets="$_targets /data/adb/tricky_store/keybox.xml" ;;
+      ACTIVE_ENGINE="both"
+      [ -d "$TEESIM_DIR" ] && TARGETS="$TARGETS $TEESIM_DIR/keybox.xml"
+      [ -d "$TRICKY_DIR" ] && TARGETS="$TARGETS $TRICKY_DIR/keybox.xml" ;;
+    yaap)
+      ACTIVE_ENGINE="yaap"
+      TARGETS="yaap:settings.secure" ;;
     auto)
-      if [ -d /data/adb/modules/teesim ] && [ ! -f /data/adb/modules/teesim/disable ]; then
-        _targets="/data/adb/teesim/keybox.xml"
-      elif [ -d /data/adb/modules/tricky_store ] && [ ! -f /data/adb/modules/tricky_store/disable ]; then
-        _targets="/data/adb/tricky_store/keybox.xml"
-      elif [ -d /data/adb/teesim ]; then
-        _targets="/data/adb/teesim/keybox.xml"
-      elif [ -d /data/adb/tricky_store ]; then
-        _targets="/data/adb/tricky_store/keybox.xml"
+      if has_active_teesim; then
+        ACTIVE_ENGINE="teesim"
+        TARGETS="$TEESIM_DIR/keybox.xml"
+      elif has_active_tricky_store; then
+        ACTIVE_ENGINE="tricky_store"
+        TARGETS="$TRICKY_DIR/keybox.xml"
+      elif detect_yaap_rom; then
+        ACTIVE_ENGINE="yaap"
+        TARGETS="yaap:settings.secure"
+      elif [ -d "$TEESIM_DIR" ]; then
+        ACTIVE_ENGINE="teesim"
+        TARGETS="$TEESIM_DIR/keybox.xml"
+      elif [ -d "$TRICKY_DIR" ]; then
+        ACTIVE_ENGINE="tricky_store"
+        TARGETS="$TRICKY_DIR/keybox.xml"
       fi ;;
   esac
-  printf '%s' "$_targets" | "$BB" sed 's/^[[:space:]]*//'
+  TARGETS=$(printf '%s' "$TARGETS" | "$BB" sed 's/^[[:space:]]*//')
+}
+
+restart_gms_vending() {
+  for _rgv_proc in com.google.android.gms.unstable com.android.vending; do
+    _rgv_pids=$(pidof "$_rgv_proc" 2>/dev/null || true)
+    [ -n "$_rgv_pids" ] && kill -9 $_rgv_pids 2>/dev/null || true
+  done
 }
 
 # ---- Update module.prop description ----
@@ -360,8 +412,98 @@ validate_keybox_xml() {
   _kb="$1"
   [ -s "$_kb" ] || return 1
   "$BB" grep -qF -- '<AndroidAttestation>' "$_kb" || return 1
-  "$BB" grep -qE '<Key algorithm="(ecdsa|rsa)">' "$_kb" || return 1
+  "$BB" grep -qE '<Key[[:space:]]+algorithm="(ecdsa|rsa)">' "$_kb" || return 1
   "$BB" grep -qF -- '-----BEGIN CERTIFICATE-----' "$_kb" || return 1
+  return 0
+}
+
+# ---- Validate YAAP KeyProviderManager XML requirements ----
+validate_yaap_keybox_xml() {
+  _vyk="$1"
+  validate_keybox_xml "$_vyk" || return 1
+  "$BB" grep -qF -- '<NumberOfKeyboxes>' "$_vyk" || return 1
+  "$BB" grep -qiE '<Key[[:space:]]+algorithm="ecdsa"' "$_vyk" || return 1
+  "$BB" grep -qiE '<Key[[:space:]]+algorithm="rsa"' "$_vyk" || return 1
+  "$BB" grep -qiE '<PrivateKey[[:space:]]+format="pem"' "$_vyk" || return 1
+  "$BB" grep -qiE '<Certificate[[:space:]]+format="pem"' "$_vyk" || return 1
+  return 0
+}
+
+# ---- YAAP Settings.Secure.keybox_data helpers ----
+yaap_settings_get() {
+  if command -v settings >/dev/null 2>&1; then
+    settings get secure keybox_data 2>/dev/null
+  elif command -v cmd >/dev/null 2>&1; then
+    cmd settings get secure keybox_data 2>/dev/null
+  else
+    return 1
+  fi
+}
+
+yaap_settings_put() {
+  _ysp_val="$1"
+  if command -v settings >/dev/null 2>&1; then
+    settings put secure keybox_data "$_ysp_val" 2>/dev/null
+  elif command -v cmd >/dev/null 2>&1; then
+    cmd settings put secure keybox_data "$_ysp_val" 2>/dev/null
+  else
+    return 1
+  fi
+}
+
+read_yaap_keybox() {
+  _ryk_raw="$TMP_DIR/yaap_live.xml"
+  rm -f "$_ryk_raw"
+  if yaap_settings_get > "$_ryk_raw"; then
+    _ryk_head=$("$BB" head -n 1 "$_ryk_raw" 2>/dev/null | "$BB" tr -d '\r\n' || true)
+    if [ ! -s "$_ryk_raw" ] || [ "$_ryk_head" = "null" ]; then
+      rm -f "$YAAP_KEYBOX_MIRROR"
+      return 1
+    fi
+    _ryk_h1=$("$BB" sha256sum "$_ryk_raw" 2>/dev/null | "$BB" awk '{print $1}' || true)
+    _ryk_h2=""
+    [ -f "$YAAP_KEYBOX_MIRROR" ] && _ryk_h2=$("$BB" sha256sum "$YAAP_KEYBOX_MIRROR" 2>/dev/null | "$BB" awk '{print $1}' || true)
+    if [ -z "$_ryk_h1" ] || [ "$_ryk_h1" != "$_ryk_h2" ]; then
+      cp -f "$_ryk_raw" "${YAAP_KEYBOX_MIRROR}.tmp"
+      chmod 600 "${YAAP_KEYBOX_MIRROR}.tmp"
+      mv -f "${YAAP_KEYBOX_MIRROR}.tmp" "$YAAP_KEYBOX_MIRROR"
+    fi
+    return 0
+  fi
+  log "WARN: Could not query Settings.Secure.keybox_data; falling back to local mirror if present"
+  [ -s "$YAAP_KEYBOX_MIRROR" ]
+}
+
+write_yaap_keybox() {
+  _wyk_src="$1"
+  if ! validate_yaap_keybox_xml "$_wyk_src"; then
+    log "ERROR: Keybox failed YAAP KeyProviderManager XML validation"
+    return 1
+  fi
+  if [ -f "$YAAP_KEYBOX_MIRROR" ] && [ ! -f "$STATE_DIR/keybox.xml.bak" ]; then
+    cp -f "$YAAP_KEYBOX_MIRROR" "$STATE_DIR/keybox.xml.bak"
+    chmod 600 "$STATE_DIR/keybox.xml.bak"
+  fi
+  _wyk_clean="$TMP_DIR/yaap_put.xml"
+  "$BB" tr -d '\r' < "$_wyk_src" > "$_wyk_clean"
+  _wyk_xml=$(cat "$_wyk_clean")
+  if ! yaap_settings_put "$_wyk_xml"; then
+    log "ERROR: Failed to write Settings.Secure.keybox_data"
+    return 1
+  fi
+  _wyk_verify="$TMP_DIR/yaap_verify.xml"
+  rm -f "$_wyk_verify"
+  if ! yaap_settings_get > "$_wyk_verify" || \
+     ! "$BB" grep -qF -- '<NumberOfKeyboxes>' "$_wyk_verify" 2>/dev/null || \
+     ! "$BB" grep -qF -- '<AndroidAttestation>' "$_wyk_verify" 2>/dev/null; then
+    log "ERROR: YAAP Settings.Secure.keybox_data read-back verification failed"
+    return 1
+  fi
+  cp -f "$_wyk_clean" "${YAAP_KEYBOX_MIRROR}.tmp"
+  chmod 600 "${YAAP_KEYBOX_MIRROR}.tmp"
+  mv -f "${YAAP_KEYBOX_MIRROR}.tmp" "$YAAP_KEYBOX_MIRROR"
+  restart_gms_vending
+  log "Installed keybox -> Settings.Secure.keybox_data (YAAP Native)"
   return 0
 }
 
@@ -402,10 +544,14 @@ decode_blob() {
   return 1
 }
 
-# ---- Install keybox atomically to all resolved target paths ----
+# ---- Install keybox atomically to active engine target(s) ----
 install_keybox_file() {
   _ikf_src="$1"
   _ikf_targets="$2"
+  if [ "$ACTIVE_ENGINE" = "yaap" ]; then
+    write_yaap_keybox "$_ikf_src"
+    return $?
+  fi
   for _dst in $_ikf_targets; do
     _dir=$("$BB" dirname "$_dst")
     mkdir -p "$_dir"
@@ -418,11 +564,81 @@ install_keybox_file() {
     mv -f "$_dst.tmp" "$_dst"
     log "Installed keybox -> $_dst"
   done
+  return 0
 }
 
-# ---- Format YYYYMMDDHHMMSS as YYYY-MM-DD ----
+# ---- Format YYYYMMDDHHMMSS as YYYY-MM-DD or MM-DD ----
 fmt_date() {
   printf '%s' "$1" | "$BB" sed 's/^\([0-9]\{4\}\)\([0-9]\{2\}\)\([0-9]\{2\}\).*/\1-\2-\3/'
+}
+
+fmt_md() {
+  printf '%s' "$1" | "$BB" sed 's/^[0-9]\{4\}-\([0-9]\{2\}\)-\([0-9]\{2\}\).*/\1-\2/; s/^[0-9]\{4\}\([0-9]\{2\}\)\([0-9]\{2\}\).*/\1-\2/'
+}
+
+read_pif_desc_tag() {
+  [ -f "$PIF_STATE_FILE" ] || return 0
+  _pdt_backend=""
+  _pdt_spl=""
+  while IFS= read -r _pdt_line || [ -n "$_pdt_line" ]; do
+    case "$_pdt_line" in
+      PIF_BACKEND=*) _pdt_backend="${_pdt_line#*=}" ;;
+      PIF_ACTIVE_SPL=*) _pdt_spl="${_pdt_line#*=}" ;;
+      PIF_PATCH=*) [ -n "$_pdt_spl" ] || _pdt_spl="${_pdt_line#*=}" ;;
+    esac
+  done < "$PIF_STATE_FILE"
+  _pdt_md=""
+  [ -n "$_pdt_spl" ] && _pdt_md=$(fmt_md "$_pdt_spl")
+  case "$_pdt_backend" in
+    yaap_builtin)
+      if [ -n "$_pdt_md" ]; then
+        echo "PIF: Built-in ($_pdt_md)"
+      else
+        echo "PIF: Built-in"
+      fi ;;
+    yaap_overlay)
+      if [ -n "$_pdt_md" ]; then
+        echo "PIF: Overlay ($_pdt_md)"
+      else
+        echo "PIF: Overlay"
+      fi ;;
+  esac
+}
+
+update_status_desc() {
+  _usd_lbl="$1"
+  _usd_exp="$2"
+  _usd_verb="$3"
+  _usd_pif=$(read_pif_desc_tag)
+  if [ "$ACTIVE_ENGINE" = "yaap" ]; then
+    _usd_exp_short=$(fmt_md "$_usd_exp")
+    if [ -n "$_usd_pif" ]; then
+      update_desc "✅ [YAAP] $_usd_lbl (exp $_usd_exp_short) · $_usd_pif"
+    else
+      update_desc "✅ [YAAP] $_usd_lbl (exp $_usd_exp_short) · $_usd_verb $NOW_HHMM"
+    fi
+  else
+    update_desc "✅ $_usd_lbl (exp $(fmt_date "$_usd_exp")) · $_usd_verb $NOW_HHMM"
+  fi
+}
+
+refresh_desc_from_state() {
+  [ -f "$STATE_FILE" ] || return 0
+  _rds_src="" ; _rds_ver="" ; _rds_exp="" ; _rds_eng=""
+  while IFS= read -r _rds_line || [ -n "$_rds_line" ]; do
+    case "$_rds_line" in
+      LAST_SOURCE=*) _rds_src="${_rds_line#*=}" ;;
+      LAST_VERSION=*) _rds_ver="${_rds_line#*=}" ;;
+      LAST_EXPIRES=*) _rds_exp="${_rds_line#*=}" ;;
+      LAST_ENGINE=*) _rds_eng="${_rds_line#*=}" ;;
+    esac
+  done < "$STATE_FILE"
+  [ -n "$_rds_src" ] || return 0
+  [ -n "$_rds_eng" ] && ACTIVE_ENGINE="$_rds_eng"
+  _rds_lbl="$_rds_src"
+  [ -n "$_rds_ver" ] && _rds_lbl="$_rds_src #$_rds_ver"
+  NOW_HHMM=$("$BB" date '+%m-%d %H:%M')
+  update_status_desc "$_rds_lbl" "${_rds_exp:-unknown}" "checked"
 }
 
 # ======================== MAIN ========================
@@ -451,27 +667,44 @@ load_config
 # Optional standalone PIF-only invocation
 run_pif_sync() {
   [ -x "$MODDIR/pif_sync.sh" ] || return 0
-  if [ "${1:-0}" = "1" ]; then
+  if [ "${1:-0}" = "restore" ]; then
+    sh "$MODDIR/pif_sync.sh" "--$MODE" --restore-builtin
+  elif [ "${1:-0}" = "1" ]; then
     sh "$MODDIR/pif_sync.sh" "--$MODE" --force
-  elif [ "$AUTO_SYNC_PIF" = "1" ]; then
+  else
     sh "$MODDIR/pif_sync.sh" "--$MODE" || true
   fi
 }
 
 if [ "$PIF_ONLY" = "1" ]; then
-  run_pif_sync "$PIF_FORCE"
-  exit $?
+  _pif_rc=0
+  if [ "$PIF_RESTORE_BUILTIN" = "1" ]; then
+    run_pif_sync restore || _pif_rc=$?
+  else
+    run_pif_sync "$PIF_FORCE" || _pif_rc=$?
+  fi
+  resolve_engine_and_targets
+  refresh_desc_from_state
+  exit "$_pif_rc"
 fi
 
 load_upstream_cache
 
-TARGETS=$(resolve_targets)
+resolve_engine_and_targets
 if [ -z "$TARGETS" ]; then
-  log "ERROR: No TEESimulator or TrickyStore target directory found"
-  update_desc "⚠️ No TEESimulator / TrickyStore detected"
+  log "ERROR: No TEESimulator, TrickyStore, or YAAP native keybox target detected"
+  update_desc "⚠️ No TEESimulator / TrickyStore / YAAP detected"
   exit 1
 fi
-PRIMARY_TARGET=$(printf '%s' "$TARGETS" | "$BB" awk '{print $1}')
+if [ "$ACTIVE_ENGINE" = "yaap" ]; then
+  if has_active_teesim || has_active_tricky_store; then
+    log "WARN: TEESimulator/TrickyStore is active alongside YAAP native keybox, disable one to avoid double-hook conflicts"
+  fi
+  read_yaap_keybox || true
+  PRIMARY_TARGET="$YAAP_KEYBOX_MIRROR"
+else
+  PRIMARY_TARGET=$(printf '%s' "$TARGETS" | "$BB" awk '{print $1}')
+fi
 NOW_UTC=$(utc_ts_plus_hours 0)
 MARGIN_UTC=$(utc_ts_plus_hours "$EXPIRY_MARGIN_HOURS")
 NOW_HHMM=$("$BB" date '+%m-%d %H:%M')
@@ -498,7 +731,9 @@ CUR_BEFORE=""
 CUR_AFTER=""
 CUR_LOCAL_REASON=""
 
-if [ -f "$PRIMARY_TARGET" ] && validate_keybox_xml "$PRIMARY_TARGET"; then
+if [ -f "$PRIMARY_TARGET" ] && \
+   (([ "$ACTIVE_ENGINE" = "yaap" ] && validate_yaap_keybox_xml "$PRIMARY_TARGET") || \
+    ([ "$ACTIVE_ENGINE" != "yaap" ] && validate_keybox_xml "$PRIMARY_TARGET")); then
   _cur_info=$(inspect_leaf_cert "$PRIMARY_TARGET" 2>/dev/null || echo "")
   if [ -n "$_cur_info" ]; then
     IFS='|' read -r CUR_SER CUR_BEFORE CUR_AFTER << EOF
@@ -525,7 +760,7 @@ if [ "$CRL_ONLY" = "1" ] && [ "$FORCE" = "0" ]; then
   if [ "$CUR_VALID_LOCAL" = "1" ]; then
     _lbl=$(read_cached_label "$CUR_SER")
     if [ "$CRL_FETCHED" = "1" ]; then
-      update_desc "✅ $_lbl (exp $(fmt_date "$CUR_AFTER")) · CRL ok $NOW_HHMM"
+      update_status_desc "$_lbl" "$CUR_AFTER" "CRL ok"
     fi
     exit 0
   fi
@@ -548,6 +783,10 @@ if [ -n "$CUSTOM_KEYBOX_URL" ]; then
     log "ERROR: Custom keybox failed XML/Base64 validation"
     exit 1
   fi
+  if [ "$ACTIVE_ENGINE" = "yaap" ] && ! validate_yaap_keybox_xml "$_dec"; then
+    log "ERROR: Custom keybox does not meet YAAP KeyProviderManager XML requirements"
+    exit 1
+  fi
   _info=$(inspect_leaf_cert "$_dec" || echo "")
   _ser="" ; _before="" ; _after=""
   IFS='|' read -r _ser _before _after << EOF
@@ -557,8 +796,21 @@ EOF
     log "ERROR: Custom keybox serial $_ser is revoked by Google!"
     exit 1
   fi
-  install_keybox_file "$_dec" "$TARGETS"
-  update_desc "✅ Custom keybox (exp $(fmt_date "${_after:-unknown}")) · $NOW_HHMM"
+  if ! install_keybox_file "$_dec" "$TARGETS"; then
+    log "ERROR: Failed to install custom keybox"
+    exit 1
+  fi
+  cat > "$STATE_FILE" << EOF
+LAST_SOURCE=Custom
+LAST_VERSION=
+LAST_SERIAL=${_ser:-unknown}
+LAST_EXPIRES=${_after:-unknown}
+LAST_SYNC=$NOW_UTC
+LAST_ENGINE=$ACTIVE_ENGINE
+EOF
+  chmod 600 "$STATE_FILE"
+  run_pif_sync 0
+  update_status_desc "Custom keybox" "${_after:-unknown}" "synced"
   exit 0
 fi
 
@@ -687,11 +939,12 @@ LAST_VERSION=$_st_ver
 LAST_SERIAL=$CUR_SER
 LAST_EXPIRES=$CUR_AFTER
 LAST_SYNC=$NOW_UTC
+LAST_ENGINE=$ACTIVE_ENGINE
 EOF
     chmod 600 "$STATE_FILE"
   fi
   run_pif_sync 0
-  update_desc "✅ $CUR_LABEL (exp $(fmt_date "$CUR_AFTER")) · checked $NOW_HHMM"
+  update_status_desc "$CUR_LABEL" "$CUR_AFTER" "checked"
   exit 0
 fi
 
@@ -737,6 +990,11 @@ while IFS='|' read -r _exp _src _ver _ser; do
     fi
   fi
 
+  if [ "$ACTIVE_ENGINE" = "yaap" ] && ! validate_yaap_keybox_xml "$_dec"; then
+    log "WARN: $_src #$_ver does not meet YAAP KeyProviderManager XML requirements (needs NumberOfKeyboxes + ecdsa/rsa PEM)"
+    continue
+  fi
+
   _new_info=$(inspect_leaf_cert "$_dec" 2>/dev/null || echo "")
   if [ -z "$_new_info" ]; then
     log "WARN: Could not parse leaf certificate of $_src #$_ver"
@@ -756,17 +1014,22 @@ EOF
     continue
   fi
 
-  install_keybox_file "$_dec" "$TARGETS"
+  if ! install_keybox_file "$_dec" "$TARGETS"; then
+    log "WARN: Failed to install $_src #$_ver to $ACTIVE_ENGINE"
+    continue
+  fi
   cat > "$STATE_FILE" << EOF
 LAST_SOURCE=$_src
 LAST_VERSION=$_ver
 LAST_SERIAL=$_new_ser
 LAST_EXPIRES=$_new_after
 LAST_SYNC=$NOW_UTC
+LAST_ENGINE=$ACTIVE_ENGINE
 EOF
   chmod 600 "$STATE_FILE"
-  update_desc "✅ $_src #$_ver (exp $(fmt_date "$_new_after")) · synced $NOW_HHMM"
-  log "SUCCESS: Installed $_src #$_ver (serial=$_new_ser, exp=$(fmt_date "$_new_after"))"
+  _installed_lbl="$_src #$_ver"
+  _installed_after="$_new_after"
+  log "SUCCESS: Installed $_src #$_ver (engine=$ACTIVE_ENGINE, serial=$_new_ser, exp=$(fmt_date "$_new_after"))"
   _installed=1
   break
 done < "$CANDIDATES"
@@ -778,4 +1041,5 @@ if [ "$_installed" != "1" ]; then
 fi
 
 run_pif_sync 0
+update_status_desc "$_installed_lbl" "$_installed_after" "synced"
 exit 0

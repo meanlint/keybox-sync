@@ -4,19 +4,26 @@
 
 A **minimal, single-purpose, zero-bloat** KernelSU / BakaSU / SukiSU / APatch / Magisk module for automatic `keybox.xml` and official Google Pixel Canary PIF fingerprint synchronization.
 
-> **Design Philosophy**: Strict separation of concerns — **no system property spoofing (`resetprop`), no `vbmeta.digest` conflicts, no HMA config overrides, and zero system mounts (0 Mount)**. Built to work cleanly alongside upstream [`TEESimulator`](https://github.com/JingMatrix/TEESimulator), `TrickyStore`, and `PlayIntegrityFork` / `PlayIntegrityFix`.
+> **Design Philosophy**: Strict separation of concerns — **no system property spoofing (`resetprop`), no `vbmeta.digest` conflicts, no HMA config overrides, and zero system mounts (0 Mount)**. Works cleanly both with module stacks (`TEESimulator` / `TrickyStore` + `PlayIntegrityFork` / `PlayIntegrityFix`) and **standalone on YAAP 16/17 native Keybox + PIF engines (zero Zygisk / zero extra spoofing modules needed)**.
 
 ---
 
 ## Features
 
+* **YAAP 16/17 Native Dual-Engine Support (v1.4.0, Zero Zygisk / Zero Extra Modules)**:
+  * **YAAP Native Keybox (`Settings.Secure.keybox_data`)**: when no active `TEESimulator` / `TrickyStore` module is installed on YAAP (or when `TARGET_ENGINE="yaap"` is set), validates full `KeyProviderManager` XML requirements (`<NumberOfKeyboxes>`, `ecdsa` + `rsa` PEM), writes directly to `Settings.Secure.keybox_data` with read-back verification, mirrors locally for drift detection, and warns if a conflicting Keystore module is also active.
+  * **YAAP Native PIF with Smart Built-in Comparison & Anti-Downgrade**:
+    * Pure BusyBox `resources.arsc` parser (with SHA-256 cache) reads YAAP's built-in `/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk`.
+    * While the ROM's built-in fingerprint is fresh, uses it directly with **0 network requests** and automatically disables outdated overlays after a YAAP OTA update.
+    * When built-in is expiring, fetches official Google Pixel Canary and — only if strictly newer than built-in — applies a **0-mount runtime dynamic RRO** via `cmd overlay fabricate --file` (`com.android.shell:yaap_pif_dynamic`).
+    * Cleanly reverts to built-in anytime via WebUI **"还原原生指纹"**, CLI `--pif-restore-builtin`, `AUTO_SYNC_PIF=0`, or module uninstall.
 * **Standalone Official Google PIF Fingerprint Sync (enabled by default: `AUTO_SYNC_PIF=1`)**:
   * Fetches the latest official Pixel Canary fingerprint and security patch level directly from Google (`developer.android.com` + `flash.android.com` + `source.android.com`) using pure BusyBox — **no third-party relays, no dependency on `autopif4.sh`**.
-  * Auto-detects and supports both **PlayIntegrityFork** (`custom.pif.prop`) and **PlayIntegrityFix / PIF-Inject / PIF-Next** (`pif.json` / `custom.pif.json`), preserving all existing `spoof*` flags (`spoofProvider`, `spoofVendingFinger`, etc.).
+  * Auto-detects and supports **PlayIntegrityFork** (`custom.pif.prop`), **PlayIntegrityFix / PIF-Inject / PIF-Next** (`pif.json` / `custom.pif.json`, preserving all `spoof*` flags), and **YAAP Native Dynamic RRO**.
   * Automatically refreshes when remaining estimated validity is `<= 3` days and restarts `com.google.android.gms.unstable` + `com.android.vending` for immediate effect.
-* **Lightweight Built-in WebUI (~12 KB, zero external dependencies)**:
+* **Lightweight Built-in WebUI (~15 KB, zero external dependencies)**:
   * Open directly from KernelSU / BakaSU / SukiSU / APatch / MMRL Manager.
-  * One-tap switching between `newest`, `always`, and `healthy` rotation modes, live Keybox & PIF status cards, configurable intervals, custom URL input, instant sync buttons, and recent log viewer.
+  * One-tap switching between `newest`, `always`, and `healthy` rotation modes, live Keybox & PIF status cards (with YAAP built-in vs dynamic overlay comparison + one-tap restore button), configurable intervals, engine selectors, custom URL input, instant sync buttons, and recent log viewer.
 * **Zero Standby Drain + Fast Catch-up Watcher**:
   * Background daemon uses a 5-minute `CLOCK_MONOTONIC` step (`sleep 300`) paired with wall-clock elapsed checks — **0 wakeups during overnight Deep Sleep**, while catching up within **≤5 minutes** after waking the phone.
 * **Tiered Revocation Watch**:
@@ -28,10 +35,10 @@ A **minimal, single-purpose, zero-bloat** KernelSU / BakaSU / SukiSU / APatch / 
   * `healthy`: keeps the current keybox until revoked, softbanned, or within `EXPIRY_MARGIN_HOURS`.
 * **Safe Upstream Self-Healing**:
   * Refreshes catalog/keybox URLs and decode alphabet from [`dpejoh/specter`](https://github.com/dpejoh/specter) `src/lib/constants.sh` every 24h (or on fetch failure) using strict whitelisted regex extraction — **never executes remote shell code**.
-* **Pure BusyBox Shell & Dual-Engine Auto-Detection**:
-  * Zero dependency on Termux, `curl`, `openssl`, or `jq` (includes pure-`awk` X.509 DER certificate parser).
-  * Automatically targets `TEESimulator` (`/data/adb/teesim/keybox.xml`) or `TrickyStore` / `TEESimulator-RS` (`/data/adb/tricky_store/keybox.xml`).
-* **Live Status in Manager**: updates `module.prop` description on every check (e.g. `✅ TAKR #62 (exp 2026-12-21) · CRL ok 12-12 19:00`).
+* **Pure BusyBox Shell & Multi-Engine Auto-Detection**:
+  * Zero dependency on Termux, `curl`, `openssl`, or `jq` (includes pure-`awk` X.509 DER certificate parser and pure BusyBox `resources.arsc` parser).
+  * Automatically targets `TEESimulator` (`/data/adb/teesim/keybox.xml`), `TrickyStore` / `TEESimulator-RS` (`/data/adb/tricky_store/keybox.xml`), or **YAAP Native** (`Settings.Secure.keybox_data`).
+* **Live Status in Manager**: updates `module.prop` description on every check (e.g. `✅ TAKR #62 (exp 2026-12-21) · CRL ok 12-12 19:00` or `✅ [YAAP] TAKR #62 (exp 12-21) · PIF: Built-in (10-05)`).
 
 ---
 
@@ -39,8 +46,9 @@ A **minimal, single-purpose, zero-bloat** KernelSU / BakaSU / SukiSU / APatch / 
 
 1. Download the latest `KeyboxSync-vX.Y.Z.zip` from [Releases](https://github.com/meanlint/keybox-sync/releases).
 2. Flash it in KernelSU / BakaSU / SukiSU / APatch / Magisk Manager and reboot.
-3. Recommended conflict-free stack:
-   * Upstream **[`JingMatrix/TEESimulator`](https://github.com/JingMatrix/TEESimulator)** + **`KeyboxSync`** + **[`PlayIntegrityFork`](https://github.com/osm0sis/PlayIntegrityFork)**
+3. Recommended conflict-free stacks:
+   * **YAAP 16/17 (Zero-Zygisk Pure Stack)**: **`KeyboxSync` alone** (automatically drives YAAP native `Settings.Secure.keybox_data` + dynamic RRO PIF)
+   * **General ROM Stack**: Upstream **[`JingMatrix/TEESimulator`](https://github.com/JingMatrix/TEESimulator)** + **`KeyboxSync`** + **[`PlayIntegrityFork`](https://github.com/osm0sis/PlayIntegrityFork)**
 
 ---
 
@@ -49,8 +57,11 @@ A **minimal, single-purpose, zero-bloat** KernelSU / BakaSU / SukiSU / APatch / 
 Settings are stored in `/data/adb/keybox_sync/config.env` (preserved across upgrades and editable via the built-in WebUI):
 
 ```sh
-# Target keystore engine: auto | teesim | tricky_store | both
+# Target keystore engine: auto | teesim | tricky_store | both | yaap
 TARGET_ENGINE="auto"
+
+# PIF target backend: auto | module | yaap
+PIF_TARGET_ENGINE="auto"
 
 # Rotation mode: newest (default) | always | healthy
 ROTATE_MODE="newest"
@@ -104,6 +115,9 @@ su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --force"
 # Check / force-refresh official Google PIF fingerprint only
 su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-only"
 su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-force"
+
+# Restore YAAP ROM built-in PIF fingerprint (disables dynamic RRO overlay)
+su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-restore-builtin"
 
 # View sync logs
 su -c "cat /data/adb/keybox_sync/sync.log"

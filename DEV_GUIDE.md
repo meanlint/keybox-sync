@@ -9,8 +9,8 @@
 `KeyboxSync` 是一个极简、单一职责的 Root 模块（兼容 KernelSU / BakaSU / SukiSU / APatch / Magisk）：
 
 * **只做两件事**：
-  1. 自动维护有效的 `keybox.xml`（供 `TEESimulator` / `TrickyStore` / `TEESimulator-RS` 热加载）；
-  2. 可选（默认开启）直连 Google 官方自动维护 PIF 指纹文件（兼容 `PlayIntegrityFork` 和 `PlayIntegrityFix` / `PIF-Inject`）。
+  1. 自动维护有效的 `keybox.xml`（供 `TEESimulator` / `TrickyStore` / `TEESimulator-RS` 热加载，或写入 **YAAP 原生 `Settings.Secure.keybox_data`**）；
+  2. 可选（默认开启）直连 Google 官方自动维护 PIF 指纹（兼容 `PlayIntegrityFork`、`PlayIntegrityFix` / `PIF-Inject`，以及 **YAAP 原生 `CertifiedPropsOverlay` + 0 挂载动态 RRO**，具备版本比对与防倒退机制）。
 * **四条硬红线（二开请继续遵守）**：
   1. **0 系统挂载**：绝不引入 `system/` 目录或任何 overlay/bind mount；
   2. **0 全局属性篡改**：绝不调用 `resetprop` 修改全局 `ro.build.*` / `ro.boot.vbmeta.digest`（由 `TEESimulator` 自己管理 `applyProperties`，由 Zygisk PIF 模块负责进程内指纹注入）；
@@ -31,11 +31,11 @@ flowchart TD
     B -->|"1. 本地证书 DER 解析 + Google CRL"| E["android.googleapis.com/attestation/status"]
     B -->|"2. 异常或完整巡检时拉取 Catalog"| F["rawbin.dpejoh.com/catalog & /key"]
     B -->|"每 24h 或失败时安全同步 URL/字母表"| G["GitHub: dpejoh/specter constants.sh"]
-    B -->|"原子写入 keybox.xml"| H["/data/adb/teesim/keybox.xml<br/>或 /data/adb/tricky_store/keybox.xml"]
+    B -->|"原子写入 keybox.xml / Settings.Secure"| H["/data/adb/teesim/keybox.xml<br/>/data/adb/tricky_store/keybox.xml<br/>或 YAAP Settings.Secure.keybox_data"]
 
     B -->|"完整巡检且 AUTO_SYNC_PIF=1"| I["pif_sync.sh"]
     I -->|"直连 Google 官方 API"| J["developer.android.com<br/>flash.android.com<br/>source.android.com"]
-    I -->|"原子写入并保留 spoof* 开关"| K["custom.pif.prop / pif.json"]
+    I -->|"原子写入 / YAAP 防倒退动态 RRO"| K["custom.pif.prop / pif.json<br/>或 cmd overlay fabricate yaap_pif_dynamic"]
 ```
 
 ---
@@ -73,8 +73,10 @@ keybox-sync/
 | :--- | :--- | :--- |
 | `config.env` | `600` | 用户配置文件（升级模块时保留，缺失的新键由 `customize.sh` 自动追加） |
 | `upstream.env` | `600` | 从 `dpejoh/specter` 安全提取并缓存的 6 个白名单变量（24h 刷新一次） |
-| `state.env` | `600` | 当前 Keybox 元数据（`LAST_SOURCE`/`LAST_VERSION`/`LAST_SERIAL`/`LAST_EXPIRES`/`LAST_SYNC`），供 WebUI 和 `--crl-only` 使用 |
-| `pif_state.env` | `600` | 当前 PIF 指纹元数据（`PIF_MODEL`/`PIF_ID`/`PIF_PATCH`/`PIF_EXPIRY` 等），供 WebUI 展示 |
+| `state.env` | `600` | 当前 Keybox 元数据（`LAST_SOURCE`/`LAST_VERSION`/`LAST_SERIAL`/`LAST_EXPIRES`/`LAST_SYNC`/`LAST_ENGINE`），供 WebUI 和 `--crl-only` 使用 |
+| `pif_state.env` | `600` | 当前 PIF 指纹元数据（`PIF_BACKEND`/`PIF_MODEL`/`PIF_ID`/`PIF_PATCH`/`PIF_EXPIRY`/`PIF_BUILTIN_*`/`PIF_OVERLAY_*` 等），供 WebUI 展示与离线恢复 |
+| `yaap_keybox.xml` | `600` | YAAP 原生模式下 `Settings.Secure.keybox_data` 的本地同步镜像 |
+| `yaap_builtin_pif.env` | `600` | YAAP `CertifiedPropsOverlay.apk` 解析结果缓存（按 APK SHA-256 失效） |
 | `sync.log` | `644` | 运行日志（超过 200 KB 自动截断保留最后 200 行） |
 | `daemon.pid` | `644` | `service.sh` 守护进程 PID，防止重复拉起 |
 | `sync.lock/` | `700` | `mkdir` 原子锁目录，防并发执行（超过 5 分钟视作死锁自动清理） |
@@ -121,9 +123,15 @@ Android 环境不保证存在 `openssl`。`sync.sh` 提取 `keybox.xml` 中第�
 3. `https://content-flashstation-pa.googleapis.com/v1/builds?product=<device>_beta&key=<key>`（需带 `Referer: https://flash.android.com`）→ 用 `busybox tac | grep -m1 -A15 '"canary": true'` 提取最新 Canary 构建的 `releaseCandidateName`（`ID`）、`buildId`（`INCREMENTAL`）、`factoryImageDownloadUrl`、`canary-YYYYMM`；
 4. 对 Factory Image URL 发 `--spider` 读 `Last-Modified` 算出发布日期并 `+42 天` 估算过期日；
 5. `https://source.android.com/docs/security/bulletin/pixel` 匹配对应 `YYYY-MM-DD` 安全补丁（失败回退 `YYYY-MM-05`）；
-6. 自动识别目标格式（`PlayIntegrityFork` 的 `custom.pif.prop` 或 `PlayIntegrityFix/Inject` 的 `pif.json` / `custom.pif.json`），**完整读取并保留用户原有的 `spoof*` 开关**，原子写入后通过 `pidof` + `kill -9` 重启 `com.google.android.gms.unstable` 和 `com.android.vending`。
+6. 自动识别目标后端：
+   * 模块后端（`PlayIntegrityFork` 的 `custom.pif.prop` 或 `PlayIntegrityFix/Inject` 的 `pif.json` / `custom.pif.json`）：**完整读取并保留用户原有的 `spoof*` 开关**，原子写入后重启 `gms.unstable` 和 `vending`；
+   * **YAAP 原生后端（`PIF_TARGET_ENGINE=auto|yaap`）**：纯 BusyBox 解压 `/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk` 中的 `resources.arsc`（支持 UTF-8 & UTF-16LE，按 APK SHA-256 缓存），估算内置指纹剩余寿命；内置健康时 0 网络请求直接复用并自动禁用旧动态层；内置临期时拉取 Google Canary 并经过**严格防倒退门禁**，仅当严格更新时生成自闭合 XML 并执行 `cmd overlay fabricate --target android --name yaap_pif_dynamic --file` + `enable` + `set-priority highest` + `lookup` 落盘验证。卸载、设 `AUTO_SYNC_PIF=0` 或执行 `--pif-restore-builtin` 时自动 `cmd overlay disable` 无损回退原生。
 
-### 4.6 单文件原生 WebUI（`module/webroot/index.html`）
+### 4.6 YAAP 原生 Keybox 引擎（`sync.sh`）
+* `TARGET_ENGINE="auto"` 下，若未检测到启用的 `TEESimulator`（`teesim` / `teesimulator`）或 `TrickyStore`（`tricky_store`），且检测到 YAAP ROM（存在 `CertifiedPropsOverlay.apk` 或 `cmd overlay list android` 含 `android.yaap.certifiedprops.overlay`），自动选择 `yaap`；
+* 写入前严格校验 `KeyProviderManager` 所需 XML（`<NumberOfKeyboxes>` + `ecdsa` & `rsa` 的 `format="pem"` 私钥与证书），通过双引号包裹变量安全传入 `settings put secure keybox_data "$_xml"` 并做回读验证，同步写入本地镜像 `/data/adb/keybox_sync/yaap_keybox.xml`（启动巡检时与 `Settings.Secure` 实况比对防漂移），随后通过 `pidof` + `kill -9` 重启 `com.google.android.gms.unstable` 与 `com.android.vending`。
+
+### 4.7 单文件原生 WebUI（`module/webroot/index.html`）
 * 不引入 React/Vue/CDN，全部内联在一个 ~12 KB HTML 文件内，离线秒开、自动跟随系统深浅色模式；
 * 通过 KernelSU / BakaSU / SukiSU / APatch / MMRL 统一的 WebView JS Bridge 执行命令：
   ```js
