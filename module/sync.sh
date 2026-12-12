@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.0)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.1)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -417,16 +417,153 @@ validate_keybox_xml() {
   return 0
 }
 
-# ---- Validate YAAP KeyProviderManager XML requirements ----
+# ---- Validate YAAP Keybox XML requirements ----
+# Accepts both dual-key (ecdsa+rsa) and ECDSA-only RKP keyboxes (prepare_yaap_keybox_xml
+# pads a valid software RSA fallback block and normalizes cert order for YAAP KeyProviderManager).
 validate_yaap_keybox_xml() {
   _vyk="$1"
   validate_keybox_xml "$_vyk" || return 1
-  "$BB" grep -qF -- '<NumberOfKeyboxes>' "$_vyk" || return 1
   "$BB" grep -qiE '<Key[[:space:]]+algorithm="ecdsa"' "$_vyk" || return 1
-  "$BB" grep -qiE '<Key[[:space:]]+algorithm="rsa"' "$_vyk" || return 1
   "$BB" grep -qiE '<PrivateKey[[:space:]]+format="pem"' "$_vyk" || return 1
   "$BB" grep -qiE '<Certificate[[:space:]]+format="pem"' "$_vyk" || return 1
   return 0
+}
+
+# ---- Emit clean self-signed RSA-2048 fallback <Key algorithm="rsa"> block for YAAP ----
+# YAAP KeyProviderManager.hasKeybox() strictly requires RSA.PRIV + RSA.CERT_1 to exist
+# even though Play Integrity attestation only uses ECDSA (and public RKP keyboxes are ECDSA-only).
+emit_yaap_rsa_fallback_block() {
+  _pb="BEGIN"
+  _pe="END"
+  cat << EOF
+  <Key algorithm="rsa">
+    <PrivateKey format="pem">
+-----${_pb} PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDV0p+8bIAWrJsh
+gAV2jkXd1YGvwVeolR+ANzhrio217BObbkiVVbA4mzwxiEMbE54AK+1ah9b52tA3
+yl0vL4bwos22sIQ89D3RHeU+uRreLBSZcbWZuv/MgpHTkKXrzgq1xMTbskZByztu
+wIMTviV8I5vhjNureDw16dFGeI0uwM/D8oMIA7A4daIJySuEdMqK0WZOe5k8i1qG
+BasIU67OoWalqj0lGEFetyJV7RLTCAlH8Bx3MmcwmdOjUNJM4/aCu5Z72VDHYuID
+CMdu/PAzAhmjvW23kmezEZvPW8BaEWk2gsq0I6c+S5UwbGINlXoSWpWwNgdVHmP/
+dhzpFqD7AgMBAAECggEAIAJ2/Us05bATTTGQH85usSXsUzZbfBZO7+/UV20Xh9t+
+l+8rmIeKaP78ROIEQcJvDdGFp97cFO1n7GI0DwNLbSzCJQ5JzaI2ut6B2iD137qz
+nsECEbCH6MLHN+fYnvNqcQmy+ry2fdUB4bOaK9N0YyAljt96ZzIJuXx2YtlbMVtP
+6yKn9RIU0QlhlY3Wfz6ZmUBQZpTtY5tKPzJbDYDDk3QUBa+VJJAlAFEO3Q+sC7nF
+rF61G8/QjFgudP/QeTTfa3xilVhmJsL1KBQ/PWkiJvoM18k+z7O1KSYJ0Et+lpG4
+hPParMvnCzw/bZWRKNJdx6mmHysVvbrnvtz2lxg96QKBgQDwpTA4IEdGM0wszHvo
+dMJruI0B7d9dAaGOs0LQqk8MBDubFPhpYnSRXCvrGI8apO9jrCxLDwwfPtqvMw4X
+6g2sFWCYFScq3ISXRmG6ucRnyocpnXTWLOP5nPZtI2qLarYDBWlH+OC8I0QScfu8
+gLKehdCem8D6K6iO6VQbEiZovwKBgQDjd03czJkc8Bl/tFqYH3RZ3hbyZ7mknWxe
+xGuXSRHw/HQOQ/cH3VNA8gZ5pMlQXVRjzDxvJwyR42BZ32JkkKx5H+PTEURwg3wA
+SswsAKV7sqhlhrzmUX9p6kpixWAAWwkSrRWomg5K6oO5EwISD8gmC1B8z+e1Bipb
+yQ+tjqN6xQKBgQDlS6EMecUwIMTekuEl98shNTI2ul9wkZNNE4YAqaa0PnxFItAo
+KkYEE51NX5NLwgjQIkf6JRZZ11wsQCuXoc7xP1VQ1CcD8ibstYV9lHCOrS3o+z1O
+rmtzdppgF7T3rvBLJKbSi1QoMDo2kSFa1g5cegj0eFiCh4MO2Ujomny6pQKBgQDH
+Ekamkrj9xnPKfAE9WWnurJvQkk66brvFRIoU4PI+wfKf+YNc8qpGEIryMvGsz8Fn
+hfruHHK3yxMsFIB8GtGXP/2XX2lSPwBrEQsXB4nMdFNEZ2My/uhPvahUQQD/zqxm
+F+z4nbscfZnCg4wwWneENCrA0QOsPjUcFx8NeeRBMQKBgGti9UfHXyL9nPCHncmo
+u1EOgwXoa8UBeiOC8Xh+d8KogaWGxL2SKcsqV5cwDQMfpKEsOqtzecmlpdtgmjhL
+5Xz2lDVIAAhc6e3P/guehFe7aAdd8y14E2Q9rmzcmeWtCVfF8BingoIEkI9ViCEo
+RTNuXYPSuCGNAEHjAPhTZ2VF
+-----${_pe} PRIVATE KEY-----
+    </PrivateKey>
+    <CertificateChain>
+      <NumberOfCertificates>1</NumberOfCertificates>
+      <Certificate format="pem">
+-----${_pb} CERTIFICATE-----
+MIIDHDCCAgSgAwIBAgIUK7mbItYJiQUvrsgJBOsQatkjyIwwDQYJKoZIhvcNAQEL
+BQAwLTErMCkGA1UEAwwiQW5kcm9pZCBLZXlzdG9yZSBTb2Z0d2FyZSBGYWxsYmFj
+azAgFw0yNjEyMTIxMzU3NDBaGA8yMTI2MTExODEzNTc0MFowLTErMCkGA1UEAwwi
+QW5kcm9pZCBLZXlzdG9yZSBTb2Z0d2FyZSBGYWxsYmFjazCCASIwDQYJKoZIhvcN
+AQEBBQADggEPADCCAQoCggEBANXSn7xsgBasmyGABXaORd3Vga/BV6iVH4A3OGuK
+jbXsE5tuSJVVsDibPDGIQxsTngAr7VqH1vna0DfKXS8vhvCizbawhDz0PdEd5T65
+Gt4sFJlxtZm6/8yCkdOQpevOCrXExNuyRkHLO27AgxO+JXwjm+GM26t4PDXp0UZ4
+jS7Az8PygwgDsDh1ognJK4R0yorRZk57mTyLWoYFqwhTrs6hZqWqPSUYQV63IlXt
+EtMICUfwHHcyZzCZ06NQ0kzj9oK7lnvZUMdi4gMIx2788DMCGaO9bbeSZ7MRm89b
+wFoRaTaCyrQjpz5LlTBsYg2VehJalbA2B1UeY/92HOkWoPsCAwEAAaMyMDAwHQYD
+VR0OBBYEFH58CSAIzhuApne8jx11VVYtow9HMA8GA1UdEwEB/wQFMAMBAf8wDQYJ
+KoZIhvcNAQELBQADggEBAJf//VtNOyqVmU3NvH7i9jYUbF48ioboC7UJb2ZcpBMM
+1w4PEbtEzltQKT5cb7VwVwPANJtRlV0Lyw39WCLk/VGnnKKu8FyCg0g3EKCyHC2Y
+tZAqiHICQGYTI+Y4ZxQd9me7+YEou+6ffbkEFlfgDEpHGtZ1boc8T930Gs7xqYk1
+VTZVxBUceHDTB156iE9zMoyMISHz+8/eJisODOJoDIKPbLIYGKbSXBrTEqwveGsp
+Pn1q1ZLpkGA6xyJlW6PJkSUJl+BcLdkNKNJ3e+o1pdDZZO32zVQwUZoIay7zf+rs
+MyluCqA7XC0tpJusc1CWYFD5drxhHhTRxZRHD9524M8=
+-----${_pe} CERTIFICATE-----
+      </Certificate>
+    </CertificateChain>
+  </Key>
+EOF
+}
+
+# ---- Prepare keybox XML for YAAP KeyProviderManager ----
+# 1. Ensures <NumberOfKeyboxes>1</NumberOfKeyboxes> is present.
+# 2. Inserts descending newline counts after -----BEGIN CERTIFICATE----- per cert (1..N)
+#    so YAAP KeyProviderManager.getCertificateChain()'s Arrays.sort(chain) preserves exact
+#    chain order [CERT_1, CERT_2, ..., CERT_N] (KeyboxUtils.decodePemOrBase64 strips all \s+).
+# 3. Pads a valid software RSA-2048 fallback <Key algorithm="rsa"> if the keybox is ECDSA-only.
+prepare_yaap_keybox_xml() {
+  _pyk_in="$1"
+  _pyk_out="$2"
+  _pyk_step1="$TMP_DIR/yaap_prep1.xml"
+  _pyk_rsa="$TMP_DIR/yaap_rsa_shim.xml"
+
+  _pyk_has_num=0
+  "$BB" grep -qF -- '<NumberOfKeyboxes>' "$_pyk_in" && _pyk_has_num=1
+  _pyk_has_rsa=0
+  "$BB" grep -qiE '<Key[[:space:]]+algorithm="rsa"' "$_pyk_in" && _pyk_has_rsa=1
+
+  "$BB" tr -d '\r' < "$_pyk_in" \
+  | "$BB" sed 's/-----BEGIN CERTIFICATE-----/\n-----BEGIN CERTIFICATE-----\n/g; s/-----END CERTIFICATE-----/\n-----END CERTIFICATE-----\n/g' \
+  | "$BB" awk -v add_num="$((1 - _pyk_has_num))" '
+    {
+      line = $0
+      low = tolower(line)
+      if (add_num == 1 && index(line, "<AndroidAttestation>") > 0) {
+        print line
+        print "<NumberOfKeyboxes>1</NumberOfKeyboxes>"
+        add_num = 0
+        next
+      }
+      if (low ~ /<key[[:space:]]+algorithm=/) {
+        cert_idx = 0
+      }
+      if (low ~ /<certificate[[:space:]]+format="pem"/) {
+        cert_idx++
+        in_cert = 1
+      }
+      if (in_cert) {
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+        if (line == "-----BEGIN CERTIFICATE-----") {
+          print line
+          pad = 12 - cert_idx
+          if (pad < 1) pad = 1
+          for (i = 1; i < pad; i++) print ""
+          next
+        }
+        if (low ~ /<\/certificate>/) {
+          in_cert = 0
+        }
+        if (line != "") print line
+        next
+      }
+      print line
+    }
+  ' > "$_pyk_step1"
+
+  if [ "$_pyk_has_rsa" = "0" ]; then
+    emit_yaap_rsa_fallback_block > "$_pyk_rsa"
+    "$BB" awk -v rsa_file="$_pyk_rsa" '
+      !done && tolower($0) ~ /<\/keybox>/ {
+        while ((getline rline < rsa_file) > 0) print rline
+        close(rsa_file)
+        done = 1
+      }
+      { print }
+    ' "$_pyk_step1" > "$_pyk_out"
+    log "NOTE: ECDSA-only RKP keybox adapted with software RSA fallback + cert-chain sort guard for YAAP"
+  else
+    cp -f "$_pyk_step1" "$_pyk_out"
+  fi
 }
 
 # ---- YAAP Settings.Secure.keybox_data helpers ----
@@ -485,7 +622,12 @@ write_yaap_keybox() {
     chmod 600 "$STATE_DIR/keybox.xml.bak"
   fi
   _wyk_clean="$TMP_DIR/yaap_put.xml"
-  "$BB" tr -d '\r' < "$_wyk_src" > "$_wyk_clean"
+  prepare_yaap_keybox_xml "$_wyk_src" "$_wyk_clean"
+  if ! "$BB" grep -qF -- '<NumberOfKeyboxes>' "$_wyk_clean" || \
+     ! "$BB" grep -qiE '<Key[[:space:]]+algorithm="rsa"' "$_wyk_clean"; then
+    log "ERROR: Prepared YAAP keybox missing NumberOfKeyboxes or RSA block"
+    return 1
+  fi
   _wyk_xml=$(cat "$_wyk_clean")
   if ! yaap_settings_put "$_wyk_xml"; then
     log "ERROR: Failed to write Settings.Secure.keybox_data"

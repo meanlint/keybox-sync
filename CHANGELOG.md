@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.1
+- **Critical YAAP Native Keybox Fixes (verified against live Specter RKP + YAAP 17 `KeyProviderManager.java`)**:
+  - **ECDSA-only RKP Keybox Adaptation**: public RKP keyboxes (`TAKR #54..#62`) only carry ECDSA keys, whereas YAAP's `KeyProviderManager.hasKeybox()` requires both `EC` and `RSA` entries. `sync.sh` now automatically appends a valid self-signed RSA-2048 software fallback `<Key algorithm="rsa">` block when adapting ECDSA-only RKP keyboxes for YAAP
+  - **Certificate Chain Ordering Guard**: works around upstream YAAP `KeyProviderManager.getCertificateChain()`'s `Arrays.sort(chain)` alphabetical sorting bug by inserting descending newline padding inside each PEM certificate so `[CERT_1, CERT_2, ..., CERT_N]` order is always preserved (`KeyboxUtils.decodePemOrBase64` strips `\s+` cleanly)
+- **PIF EOL Pixel Canary Filter (`pif_sync.sh`)**: skips stale/EOL Pixel devices (e.g. Pixel 6 `oriole_beta` frozen on old Canary tracks) during random Google Flash Station selection so a genuinely fresh Canary build is picked on the first run
+
 ## v1.4.0
 - **YAAP 16/17 Native Dual-Engine Support (Zero Zygisk / Zero TEESimulator / Zero TrickyStore / Zero PIF Module Required)**:
   - **YAAP Native Keybox (`TARGET_ENGINE="yaap"` or `auto`)**: writes validated `keybox.xml` (checking `<NumberOfKeyboxes>`, `ecdsa` & `rsa` PEM keys/certs) directly into `Settings.Secure.keybox_data` with read-back verification, local mirror sync (`/data/adb/keybox_sync/yaap_keybox.xml`), double-hook conflict warnings, and clean `gms.unstable` + `com.android.vending` restart

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.0)
+# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.1)
 # Fetches directly from Google's official developer/flash servers (no 3rd-party relay)
 # Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json),
 # and YAAP Native PIF (CertifiedPropsOverlay + dynamic fabricated RRO with anti-downgrade)
@@ -731,13 +731,21 @@ if [ -z "$API_KEY" ]; then
 fi
 
 # ---- Step 3: Pick a device and fetch latest active Canary build ----
+# Prefer a fresh (non-EOL) Canary build; skip devices whose latest Canary is stale/older than YAAP built-in.
 _dev_count=$("$BB" wc -l < "$DEV_PAIRS")
 _rand_hex=$("$BB" hexdump -n 2 -e '1/2 "%u"' /dev/urandom 2>/dev/null || echo 1)
 _start=$(( (_rand_hex % _dev_count) + 1 ))
 
 DEVICE="" ; MODEL="" ; PRODUCT="" ; ID="" ; INCREMENTAL="" ; FI_URL="" ; CANARY_YM=""
+_best_score=0
+_min_fresh_ep=$((NOW_EPOCH - 42 * 86400))
+_bi_ym_int=0
+if [ "$PIF_BACKEND_TYPE" = "yaap" ] && [ -n "$BUILTIN_SPL" ]; then
+  _bi_ym_int=$(ymd_to_int "$BUILTIN_SPL")
+fi
+
 _idx=0
-while [ "$_idx" -lt "$_dev_count" ] && [ "$_idx" -lt 6 ]; do
+while [ "$_idx" -lt "$_dev_count" ] && [ "$_idx" -lt 8 ]; do
   _line_no=$(( ((_start - 1 + _idx) % _dev_count) + 1 ))
   _pair=$("$BB" sed -n "${_line_no}p" "$DEV_PAIRS")
   _idx=$((_idx + 1))
@@ -761,14 +769,42 @@ EOF
   _cym=$("$BB" sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"canary-\([0-9][0-9][0-9][0-9]\)\([0-9][0-9]\).*".*/\1-\2/p' "$TMP_DIR/canary.json" | "$BB" tail -n 1)
 
   if [ -n "$_id" ] && [ -n "$_inc" ]; then
-    DEVICE="$_d"
-    MODEL="$_m"
-    PRODUCT="$_p"
-    ID="$_id"
-    INCREMENTAL="$_inc"
-    FI_URL="$_fi"
-    CANARY_YM="$_cym"
-    break
+    _cand_ymd=$(extract_id_ymd "$_id")
+    _cand_score=0
+    if [ -n "$_cym" ]; then
+      _cand_score=$(ymd_to_int "${_cym}-05")
+    elif [ -n "$_cand_ymd" ]; then
+      _cand_score=$(ymd_to_int "$_cand_ymd")
+    fi
+
+    if [ "$_cand_score" -ge "$_best_score" ] || [ -z "$ID" ]; then
+      _best_score="$_cand_score"
+      DEVICE="$_d"
+      MODEL="$_m"
+      PRODUCT="$_p"
+      ID="$_id"
+      INCREMENTAL="$_inc"
+      FI_URL="$_fi"
+      CANARY_YM="$_cym"
+    fi
+
+    # Check if this device's Canary build is genuinely fresh (not an EOL Pixel)
+    _is_fresh=1
+    if [ -n "$_cym" ]; then
+      _cand_ep=$(ymd_to_epoch "${_cym}-05")
+      [ "$_cand_ep" -gt 0 ] && [ "$_cand_ep" -lt "$_min_fresh_ep" ] && _is_fresh=0
+    elif [ -n "$_cand_ymd" ]; then
+      _cand_ep=$(ymd_to_epoch "$_cand_ymd")
+      [ "$_cand_ep" -gt 0 ] && [ "$_cand_ep" -lt "$_min_fresh_ep" ] && _is_fresh=0
+    fi
+    if [ "$PIF_BACKEND_TYPE" = "yaap" ] && [ "$_bi_ym_int" -gt 0 ] && [ "$_cand_score" -le "$_bi_ym_int" ]; then
+      _is_fresh=0
+    fi
+
+    if [ "$_is_fresh" = "1" ]; then
+      break
+    fi
+    log "Skipping stale/EOL Canary device $_m ($_d: $_id, track=${_cym:-unknown}); trying next device..."
   fi
 done
 
