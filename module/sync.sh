@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.1.0)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.2.0)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -40,16 +40,21 @@ MODE="manual"
 FORCE=0
 CRL_ONLY=0
 SYNC_UPSTREAM_NOW=0
+SET_MODE_VAL=""
 
-for arg in "$@"; do
-  case "$arg" in
+while [ $# -gt 0 ]; do
+  case "$1" in
     --boot) MODE="boot" ;;
     --daemon) MODE="daemon" ;;
     --action) MODE="action" ;;
     --force) FORCE=1 ;;
     --crl-only) CRL_ONLY=1 ;;
     --sync-upstream) SYNC_UPSTREAM_NOW=1 ;;
+    --set-mode)
+      shift
+      SET_MODE_VAL="${1:-}" ;;
   esac
+  shift
 done
 
 # ---- Locate BusyBox ----
@@ -411,6 +416,26 @@ fmt_date() {
 }
 
 # ======================== MAIN ========================
+if [ -n "$SET_MODE_VAL" ]; then
+  case "$SET_MODE_VAL" in
+    newest|always|healthy)
+      [ -f "$CONFIG_FILE" ] || : > "$CONFIG_FILE"
+      if "$BB" grep -q '^ROTATE_MODE=' "$CONFIG_FILE" 2>/dev/null; then
+        "$BB" sed "s/^ROTATE_MODE=.*/ROTATE_MODE=\"$SET_MODE_VAL\"/" "$CONFIG_FILE" > "$TMP_DIR/config.env"
+      else
+        cp -f "$CONFIG_FILE" "$TMP_DIR/config.env"
+        printf '\nROTATE_MODE="%s"\n' "$SET_MODE_VAL" >> "$TMP_DIR/config.env"
+      fi
+      chmod 600 "$TMP_DIR/config.env"
+      mv -f "$TMP_DIR/config.env" "$CONFIG_FILE"
+      log "ROTATE_MODE updated to: $SET_MODE_VAL"
+      exit 0 ;;
+    *)
+      echo "Usage: sync.sh --set-mode <newest|always|healthy>" >&2
+      exit 1 ;;
+  esac
+fi
+
 load_config
 load_upstream_cache
 

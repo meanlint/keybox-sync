@@ -6,7 +6,7 @@ CONFIG_FILE="$STATE_DIR/config.env"
 
 ui_print " "
 ui_print "======================================"
-ui_print " KeyboxSync v1.1.0 - Auto Keybox Sync "
+ui_print " KeyboxSync v1.2.0 - Auto Keybox Sync "
 ui_print "======================================"
 ui_print " "
 
@@ -76,7 +76,7 @@ else
   ui_print "  KeyboxSync will auto-detect it on boot or Action tap."
 fi
 
-ui_print "- Mode: newest (30m Google CRL watch + 6h catalog sync + Action force refresh)"
+ui_print "- Mode: newest (wake-safe 30m CRL watch + 6h catalog sync + WebUI)"
 ui_print "- Zero prop spoofing, zero HMA overrides, zero system mounts."
 ui_print "- Done! Reboot to activate background watcher."
 ui_print " "

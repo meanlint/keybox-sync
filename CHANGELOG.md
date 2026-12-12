@@ -1,17 +1,19 @@
 # Changelog
 
+## v1.2.0
+- **Built-in Lightweight WebUI (`webroot/index.html`, ~10 KB, zero external deps)**:
+  - Open directly from KernelSU / BakaSU / SukiSU / APatch / MMRL Manager
+  - One-tap switching between `newest`, `always`, and `healthy` rotation modes
+  - Live keybox status, expiry, target engine, CRL/Catalog interval settings, custom URL, instant sync buttons, and recent log viewer
+- **Wake-Safe 5-Minute Step + Wall-Clock Watcher (`service.sh`)**:
+  - Uses `sleep 300` (`CLOCK_MONOTONIC`) so Deep Sleep overnight still has **0 wakeups and 0 standby drain**
+  - Compares wall-clock elapsed time on wakeup so picking up the phone after overnight sleep triggers a catch-up check within **≤5 minutes** instead of waiting for 30 minutes of active screen time
+- Added CLI mode switcher: `sync.sh --set-mode <newest|always|healthy>`
+
 ## v1.1.0
-- **Tiered Fast Revocation Watch (`--crl-only`)**: background watcher now checks Google's live CRL (`android.googleapis.com/attestation/status`) + local certificate expiry every **30 minutes** (`CRL_CHECK_INTERVAL=1800`) with **zero hits to Specter's server** while healthy; escalates to immediate full rotation the moment a keybox is revoked or expiring
-- **Configurable Rotation Modes (`ROTATE_MODE`)**:
-  - `newest` *(default)*: on boot and every 6h catalog check, automatically upgrades whenever upstream publishes a newer / longer-lived valid keybox even if the current one hasn't expired yet
-  - `always`: always downloads and installs the freshest valid keybox on every boot / catalog check
-  - `healthy`: keeps current keybox until revoked, softbanned, or within `EXPIRY_MARGIN_HOURS`
-- **Action Button Force Refresh**: `FORCE_ON_ACTION=1` by default so tapping Action in the root manager always fetches and installs a fresh valid keybox immediately
-- Seamless config migration in `customize.sh` (appends new v1.1.0 keys without overwriting user settings)
+- Tiered fast Google CRL watch (`--crl-only`, 30m default, 0 Specter server hits when healthy)
+- Configurable rotation modes (`ROTATE_MODE=newest|always|healthy`)
+- `FORCE_ON_ACTION=1` by default for immediate fresh fetch via Action button
 
 ## v1.0.0
 - Initial release of **KeyboxSync**
-- Zero-bloat KernelSU / APatch / Magisk module (no system mounts, no prop spoofing, no HMA overrides)
-- Automatic upstream source & decode alphabet sync from `dpejoh/specter` (strictly whitelisted regex parsing, never executes remote scripts)
-- Smart health check against catalog status (`revoked` / `softbanned` / `expires_at`) and Google live CRL
-- Automatic engine detection for `TEESimulator` (`/data/adb/teesim/keybox.xml`) and `TrickyStore` / `TEESimulator-RS` (`/data/adb/tricky_store/keybox.xml`)

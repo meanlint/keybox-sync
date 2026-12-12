@@ -8,7 +8,12 @@
 
 ## 核心特性
 
-* **分层极速防吊销（v1.1.0）**：
+* **内置极简原生 WebUI（v1.2.0，仅 ~10 KB，0 外部依赖）**：
+  * 直接在 KernelSU / BakaSU / SukiSU / APatch / MMRL 管理器里点击模块 **WebUI** 打开；
+  * **一键切换三种轮换模式**（`追新 newest` / `全强制 always` / `保守 healthy`），可视化调节检查间隔、目标引擎、自定义 URL，一键触发同步并查看实时日志。
+* **0 唤醒休眠 + 亮屏 ≤5 分钟自动补检（v1.2.0）**：
+  * 后台守护采用 `sleep 300` 步进 + 挂钟时间对比：息屏进入 Deep Sleep 时完全暂停、**整晚 0 次唤醒、0 待机耗电**；隔夜解锁亮屏后最多 5 分钟内即自动补检 Google CRL / Catalog。
+* **分层极速防吊销**：
   * **每 30 分钟**仅检查本地证书有效期 + Google 官方吊销表（`android.googleapis.com/attestation/status`），**正常时不请求 Specter 服务器**；一旦检测到吊销或临期，**立即触发热替换**（`TEESimulator` / `TrickyStore` 均通过 `inotify` 毫秒级热加载，无需重启）。
   * **开机 & 每 6 小时**完整同步一次 Specter `catalog`，检查软封（`softbanned`）并根据 `ROTATE_MODE` 决定是否追新。
 * **三种轮换策略（`ROTATE_MODE`）**：
@@ -73,6 +78,9 @@ FORCE_ON_ACTION=1
 ### 命令行手动调用
 
 ```sh
+# 命令行快速切换模式（或在管理器 WebUI 里一键点选）
+su -c "sh /data/adb/modules/keybox_sync/sync.sh --set-mode newest"   # newest | always | healthy
+
 # 极速 CRL 检查（0 Specter 请求；若被吊销自动升级为完整拉新）
 su -c "sh /data/adb/modules/keybox_sync/sync.sh --daemon --crl-only"
 

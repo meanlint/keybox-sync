@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>KeyboxSync</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --text: #111827;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.12);
+    --ok: #16a34a;
+    --warn: #d97706;
+    --err: #dc2626;
+    --code-bg: #f1f5f9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115;
+      --card: #181b22;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --border: #2a2f3a;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.18);
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --code-bg: #11141a;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 16px 14px 36px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .title { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    margin: 0 0 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  .status-line {
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 6px;
+    word-break: break-word;
+  }
+  .meta-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .meta-item {
+    background: var(--code-bg);
+    border-radius: 10px;
+    padding: 8px 10px;
+  }
+  .meta-label { font-size: 11px; color: var(--muted); }
+  .meta-val {
+    font-size: 12px;
+    font-weight: 600;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .modes { display: flex; flex-direction: column; gap: 8px; }
+  .mode-btn {
+    width: 100%;
+    text-align: left;
+    background: var(--code-bg);
+    color: var(--text);
+    border: 1.5px solid transparent;
+    border-radius: 11px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .mode-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .mode-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .mode-tag {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--card);
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .mode-btn.active .mode-tag { color: var(--accent); }
+  .mode-desc { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .row:last-child { border-bottom: none; padding-bottom: 0; }
+  .row label { font-size: 13px; font-weight: 500; }
+  .row small { display: block; font-size: 11px; color: var(--muted); }
+  select, input[type="text"] {
+    background: var(--code-bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 13px;
+    outline: none;
+  }
+  input[type="text"] { width: 100%; margin-top: 6px; font-family: ui-monospace, monospace; font-size: 12px; }
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .btn {
+    border: none;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--code-bg);
+    color: var(--text);
+  }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn:disabled { opacity: 0.55; cursor: default; }
+  pre {
+    margin: 0;
+    background: var(--code-bg);
+    border-radius: 10px;
+    padding: 10px;
+    font-size: 11px;
+    line-height: 1.45;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow-x: auto;
+    max-height: 220px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    background: #111827;
+    color: #fff;
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s;
+    z-index: 99;
+    max-width: 90%;
+    text-align: center;
+  }
+  .toast.show { opacity: 0.95; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">KeyboxSync</div>
+    <span class="badge" id="verBadge">v1.2.0</span>
+  </div>
+
+  <div class="card">
+    <div class="card-title">当前状态</div>
+    <div class="status-line" id="statusDesc">读取中...</div>
+    <div class="meta-grid">
+      <div class="meta-item"><div class="meta-label">当前 Key</div><div class="meta-val" id="metaKey">-</div></div>
+      <div class="meta-item"><div class="meta-label">到期日期</div><div class="meta-val" id="metaExp">-</div></div>
+      <div class="meta-item"><div class="meta-label">目标引擎</div><div class="meta-val" id="metaEngine">-</div></div>
+      <div class="meta-item"><div class="meta-label">序列号</div><div class="meta-val" id="metaSerial">-</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">轮换模式（点击即切换）</div>
+    <div class="modes">
+      <button class="mode-btn" data-mode="newest" onclick="selectMode('newest')">
+        <div class="mode-head"><span>追新模式 · newest</span><span class="mode-tag">推荐默认</span></div>
+        <div class="mode-desc">30m 极速防吊销；上游放出更长有效期的新 Key 时自动升级，已是最新则不重复下载。</div>
+      </button>
+      <button class="mode-btn" data-mode="always" onclick="selectMode('always')">
+        <div class="mode-head"><span>全强制模式 · always</span><span class="mode-tag">每次拉新</span></div>
+        <div class="mode-desc">每次开机或定时 Catalog 巡检，无论是否过期都直接拉取最新有效 Key 覆盖。</div>
+      </button>
+      <button class="mode-btn" data-mode="healthy" onclick="selectMode('healthy')">
+        <div class="mode-head"><span>保守模式 · healthy</span><span class="mode-tag">最少写入</span></div>
+        <div class="mode-desc">只要当前 Key 未吊销、未软封且未临期就保持不动，仅异常时替换。</div>
+      </button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">快速操作</div>
+    <div class="btn-row">
+      <button class="btn primary" id="btnForce" onclick="runSync('--action --force')">强制拉取最新 Key</button>
+      <button class="btn" id="btnCheck" onclick="runSync('--action')">按模式检查</button>
+    </div>
+    <div class="btn-row-3">
+      <button class="btn" id="btnCrl" onclick="runSync('--daemon --crl-only')">仅查 Google CRL</button>
+      <button class="btn" id="btnUp" onclick="runSync('--action --sync-upstream')">同步上游源</button>
+      <button class="btn" onclick="loadAll()">刷新状态</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">高级参数</div>
+    <div class="row">
+      <div><label>CRL 防吊销检查间隔</label><small>仅查 Google CRL，0 息屏唤醒</small></div>
+      <select id="cfgCrl">
+        <option value="900">15 分钟</option>
+        <option value="1800">30 分钟</option>
+        <option value="3600">1 小时</option>
+        <option value="7200">2 小时</option>
+      </select>
+    </div>
+    <div class="row">
+      <div><label>Catalog 完整巡检间隔</label><small>检查软封与追新</small></div>
+      <select id="cfgCat">
+        <option value="10800">3 小时</option>
+        <option value="21600">6 小时</option>
+        <option value="43200">12 小时</option>
+        <option value="86400">24 小时</option>
+      </select>
+    </div>
+    <div class="row">
+      <div><label>目标引擎</label><small>auto 自动识别启用中的模块</small></div>
+      <select id="cfgEngine">
+        <option value="auto">auto (自动)</option>
+        <option value="teesim">TEESimulator</option>
+        <option value="tricky_store">TrickyStore / RS</option>
+        <option value="both">同时写入两者</option>
+      </select>
+    </div>
+    <div class="row">
+      <div><label>点 Action 按钮强制拉新</label><small>关闭则按上方模式检查</small></div>
+      <select id="cfgForceAction">
+        <option value="1">开启 (推荐)</option>
+        <option value="0">关闭</option>
+      </select>
+    </div>
+    <div class="row" style="display:block">
+      <label>自定义 Keybox URL（可选，留空用默认聚合源）</label>
+      <input type="text" id="cfgCustomUrl" placeholder="https://... (明文 XML 或标准 Base64)">
+    </div>
+    <div style="margin-top:10px">
+      <button class="btn primary" style="width:100%" onclick="saveConfig()">保存参数配置</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">最近同步日志</div>
+    <pre id="logBox">加载中...</pre>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const MOD = "/data/adb/modules/keybox_sync";
+const CFG = "/data/adb/keybox_sync/config.env";
+const STATE = "/data/adb/keybox_sync/state.env";
+const LOG = "/data/adb/keybox_sync/sync.log";
+
+let cbSeq = 0;
+let curMode = "newest";
+
+function ksuExec(cmd) {
+  return new Promise((resolve, reject) => {
+    if (!window.ksu || typeof window.ksu.exec !== "function") {
+      return reject(new Error("请在 KernelSU / BakaSU / APatch WebUI 中打开"));
+    }
+    const cb = "_ks_cb_" + Date.now() + "_" + (++cbSeq);
+    window[cb] = (errno, stdout, stderr) => {
+      delete window[cb];
+      resolve({ errno: Number(errno), stdout: stdout || "", stderr: stderr || "" });
+    };
+    window.ksu.exec(cmd, "{}", cb);
+  });
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window._tTimer);
+  window._tTimer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function parseKV(text) {
+  const map = {};
+  (text || "").split(/\r?\n/).forEach(line => {
+    const t = line.trim();
+    if (!t || t.startsWith("#") || !t.includes("=")) return;
+    const i = t.indexOf("=");
+    const k = t.slice(0, i).trim();
+    let v = t.slice(i + 1).trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1);
+    }
+    map[k] = v;
+  });
+  return map;
+}
+
+function setModeUI(mode) {
+  curMode = ["newest", "always", "healthy"].includes(mode) ? mode : "newest";
+  document.querySelectorAll(".mode-btn").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.mode === curMode);
+  });
+}
+
+function setSelectVal(id, val, fallback) {
+  const el = document.getElementById(id);
+  const exists = Array.from(el.options).some(o => o.value === String(val));
+  el.value = exists ? String(val) : String(fallback);
+}
+
+function fmtExp(s) {
+  if (!s || s.length < 8) return "-";
+  return s.slice(0, 4) + "-" + s.slice(4, 6) + "-" + s.slice(6, 8);
+}
+
+async function loadAll() {
+  try {
+    const cmd = `
+      echo "===PROP==="; cat "${MOD}/module.prop" 2>/dev/null || true
+      echo "===CFG==="; cat "${CFG}" 2>/dev/null || true
+      echo "===STATE==="; cat "${STATE}" 2>/dev/null || true
+      echo "===ENGINE==="
+      if [ -d /data/adb/modules/teesim ] && [ ! -f /data/adb/modules/teesim/disable ]; then echo "TEESimulator"
+      elif [ -d /data/adb/modules/tricky_store ] && [ ! -f /data/adb/modules/tricky_store/disable ]; then echo "TrickyStore / RS"
+      else echo "未检测到活动引擎"; fi
+      echo "===LOG==="; tail -n 30 "${LOG}" 2>/dev/null || echo "(暂无日志)"
+    `;
+    const r = await ksuExec(cmd);
+    const out = r.stdout;
+    const sec = (name, next) => {
+      const a = out.indexOf("===" + name + "===");
+      if (a < 0) return "";
+      const start = a + name.length + 6;
+      const b = next ? out.indexOf("===" + next + "===", start) : out.length;
+      return out.slice(start, b < 0 ? out.length : b).trim();
+    };
+
+    const prop = parseKV(sec("PROP", "CFG"));
+    const cfg = parseKV(sec("CFG", "STATE"));
+    const st = parseKV(sec("STATE", "ENGINE"));
+    const eng = sec("ENGINE", "LOG") || "-";
+    const logs = sec("LOG", null) || "(暂无日志)";
+
+    if (prop.version) document.getElementById("verBadge").textContent = prop.version;
+    document.getElementById("statusDesc").textContent = prop.description || "未同步";
+    document.getElementById("metaKey").textContent = st.LAST_SOURCE ? (st.LAST_SOURCE + " #" + st.LAST_VERSION) : "-";
+    document.getElementById("metaExp").textContent = fmtExp(st.LAST_EXPIRES);
+    document.getElementById("metaEngine").textContent = eng;
+    document.getElementById("metaSerial").textContent = st.LAST_SERIAL ? st.LAST_SERIAL.slice(0, 12) + "..." : "-";
+
+    setModeUI(cfg.ROTATE_MODE || "newest");
+    setSelectVal("cfgCrl", cfg.CRL_CHECK_INTERVAL || "1800", "1800");
+    setSelectVal("cfgCat", cfg.CATALOG_CHECK_INTERVAL || "21600", "21600");
+    setSelectVal("cfgEngine", cfg.TARGET_ENGINE || "auto", "auto");
+    setSelectVal("cfgForceAction", cfg.FORCE_ON_ACTION !== undefined ? cfg.FORCE_ON_ACTION : "1", "1");
+    document.getElementById("cfgCustomUrl").value = cfg.CUSTOM_KEYBOX_URL || "";
+    document.getElementById("logBox").textContent = logs;
+  } catch (e) {
+    document.getElementById("statusDesc").textContent = e.message;
+    document.getElementById("logBox").textContent = e.message;
+  }
+}
+
+async function selectMode(mode) {
+  if (!["newest", "always", "healthy"].includes(mode)) return;
+  setModeUI(mode);
+  try {
+    const r = await ksuExec(`sh "${MOD}/sync.sh" --set-mode ${mode}`);
+    if (r.errno === 0) {
+      showToast("已切换模式：" + mode);
+    } else {
+      showToast("切换失败：" + (r.stderr || r.stdout));
+    }
+  } catch (e) {
+    showToast(e.message);
+  }
+}
+
+async function saveConfig() {
+  const engine = document.getElementById("cfgEngine").value;
+  const crl = document.getElementById("cfgCrl").value;
+  const cat = document.getElementById("cfgCat").value;
+  const foa = document.getElementById("cfgForceAction").value;
+  const url = document.getElementById("cfgCustomUrl").value.trim();
+
+  if (url && !/^https:\/\/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$/.test(url)) {
+    showToast("自定义 URL 必须以 https:// 开头且不含非法字符");
+    return;
+  }
+  const safeUrl = url.replace(/'/g, "");
+  const content = [
+    "# KeyboxSync configuration (/data/adb/keybox_sync/config.env)",
+    `TARGET_ENGINE="${engine}"`,
+    `ROTATE_MODE="${curMode}"`,
+    `CRL_CHECK_INTERVAL=${crl}`,
+    `CATALOG_CHECK_INTERVAL=${cat}`,
+    `EXPIRY_MARGIN_HOURS=24`,
+    `UPSTREAM_SYNC_INTERVAL=86400`,
+    `AUTO_SYNC_UPSTREAM=1`,
+    `PREFERRED_SOURCE="auto"`,
+    `CUSTOM_KEYBOX_URL="${safeUrl}"`,
+    `FORCE_ON_ACTION=${foa}`
+  ].join("\n") + "\n";
+
+  try {
+    const b64 = btoa(unescape(encodeURIComponent(content)));
+    const r = await ksuExec(`mkdir -p /data/adb/keybox_sync && echo '${b64}' | base64 -d > "${CFG}.tmp" && chmod 600 "${CFG}.tmp" && mv -f "${CFG}.tmp" "${CFG}"`);
+    if (r.errno === 0) {
+      showToast("配置已保存，立即生效");
+      loadAll();
+    } else {
+      showToast("保存失败：" + (r.stderr || r.stdout));
+    }
+  } catch (e) {
+    showToast(e.message);
+  }
+}
+
+async function runSync(args) {
+  const btns = ["btnForce", "btnCheck", "btnCrl", "btnUp"].map(id => document.getElementById(id));
+  btns.forEach(b => b.disabled = true);
+  showToast("正在执行同步...");
+  try {
+    const r = await ksuExec(`sh "${MOD}/sync.sh" ${args} >> "${LOG}" 2>&1`);
+    showToast(r.errno === 0 ? "执行完成 ✅" : "执行失败，请查看下方日志 ❌");
+    await loadAll();
+  } catch (e) {
+    showToast(e.message);
+  } finally {
+    btns.forEach(b => b.disabled = false);
+  }
+}
+
+loadAll();
+</script>
+</body>
+</html>

@@ -51,23 +51,28 @@ read_num_cfg() {
   done
 
   _last_catalog=$(date -u +%s 2>/dev/null || echo 0)
+  _last_crl="$_last_catalog"
 
-  # Tiered lightweight periodic watcher:
-  # - Every CRL_CHECK_INTERVAL (default 30m): check local cert + Google CRL only (0 Specter hits)
-  #   If revoked or expiring soon, sync.sh automatically escalates to a full catalog rotation.
-  # - Every CATALOG_CHECK_INTERVAL (default 6h): run full catalog sync (softban + newest upgrade).
+  # Wake-safe 5-minute step + wall-clock watcher:
+  # - sleep 300 uses CLOCK_MONOTONIC -> pauses in Deep Sleep (0 overnight wakeups).
+  # - Once screen is on, wakes within <=5 minutes and checks wall-clock elapsed time
+  #   so overnight gaps trigger an immediate catch-up check!
   while true; do
+    sleep 300
+
     _crl_int=$(read_num_cfg CRL_CHECK_INTERVAL 1800 300)
     _cat_int=$(read_num_cfg CATALOG_CHECK_INTERVAL 21600 1800)
-    sleep "$_crl_int"
-
     _now=$(date -u +%s 2>/dev/null || echo 0)
+
     if [ $((_now - _last_catalog)) -ge "$_cat_int" ]; then
       if sh "$MODDIR/sync.sh" --daemon >> "$LOG_FILE" 2>&1; then
         _last_catalog="$_now"
+        _last_crl="$_now"
       fi
-    else
-      sh "$MODDIR/sync.sh" --daemon --crl-only >> "$LOG_FILE" 2>&1 || true
+    elif [ $((_now - _last_crl)) -ge "$_crl_int" ]; then
+      if sh "$MODDIR/sync.sh" --daemon --crl-only >> "$LOG_FILE" 2>&1; then
+        _last_crl="$_now"
+      fi
     fi
   done
 ) &
