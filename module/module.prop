@@ -1,0 +1,7 @@
+id=keybox_sync
+name=KeyboxSync
+version=v1.0.0
+versionCode=100
+author=meanlint
+description=Minimal automatic Keybox sync for TEESimulator / TrickyStore (zero prop/HMA/mount side effects)
+updateJson=https://raw.githubusercontent.com/meanlint/keybox-sync/main/update.json
