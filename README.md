@@ -110,7 +110,8 @@ su -c "cat /data/adb/keybox_sync/sync.log"
 
 ---
 
-## 致谢与许可
+## 致谢与开发文档
 
+* **二次开发与架构手册**：详见 [DEV_GUIDE.md](DEV_GUIDE.md)（包含架构流程图、运行时目录说明、Android `mksh`/BusyBox 踩坑规范、沙盒调试与发版清单）。
 * 上游公共 Keybox 聚合目录、RKP 证书状态与解码规范参考自开源项目 [`dpejoh/specter`](https://github.com/dpejoh/specter)（GPL-3.0）。
 * 本项目采用 **GNU General Public License v3.0 (GPL-3.0)** 开源，仅供个人设备学习与研究使用，请勿恶意高频请求公共上游服务。
