@@ -1,7 +1,7 @@
 id=keybox_sync
 name=KeyboxSync
-version=v1.2.1
-versionCode=121
+version=v1.3.0
+versionCode=130
 author=meanlint
-description=Minimal automatic Keybox sync with WebUI (wake-safe 30m CRL watch + newest-key auto upgrade, zero side effects)
+description=Minimal automatic Keybox + official PIF fingerprint sync with WebUI (zero prop/HMA/mount side effects)
 updateJson=https://raw.githubusercontent.com/meanlint/keybox-sync/main/update.json

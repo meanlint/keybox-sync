@@ -8,7 +8,11 @@
 
 ## 核心特性
 
-* **内置极简原生 WebUI（v1.2.0，仅 ~10 KB，0 外部依赖）**：
+* **独立直连 Google 官方自动拉取 PIF 指纹（v1.3.0，默认开启 `AUTO_SYNC_PIF=1`）**：
+  * 纯 BusyBox 直连 Google 官方服务器（`developer.android.com` + `flash.android.com` + `source.android.com`）抓取最新 Pixel Canary 指纹与安全补丁，**不依赖任何第三方中转或 `autopif4.sh`**；
+  * 自动兼容 **`PlayIntegrityFork`（`custom.pif.prop`）** 与 **`PlayIntegrityFix` / `PIF-Inject` / `PIF-Next`（`pif.json` / `custom.pif.json`）**，**完整保留你原有的 `spoofProvider` / `spoofVendingFinger` 等高级选项**；
+  * 默认距估算到期不足 **3 天**时自动更新并重启 GMS/Play 商店进程即时生效；也支持在 WebUI 中一键手动拉取。
+* **内置极简原生 WebUI（仅 ~11 KB，0 外部依赖）**：
   * 直接在 KernelSU / BakaSU / SukiSU / APatch / MMRL 管理器里点击模块 **WebUI** 打开；
   * **一键切换三种轮换模式**（`追新 newest` / `全强制 always` / `保守 healthy`），可视化调节检查间隔、目标引擎、自定义 URL，一键触发同步并查看实时日志。
 * **0 唤醒休眠 + 亮屏 ≤5 分钟自动补检（v1.2.0）**：
@@ -73,6 +77,12 @@ CUSTOM_KEYBOX_URL=""
 
 # 点击管理器 Action 按钮时是否强制轮换（默认 1=强制拉新，0=按 ROTATE_MODE 检查）
 FORCE_ON_ACTION=1
+
+# 是否自动直连 Google 官方拉取最新 Pixel Canary PIF 指纹（默认 1=开启，0=关闭）
+AUTO_SYNC_PIF=1
+
+# 指纹距估算到期不足多少天时自动更新（默认 3 天）
+PIF_EXPIRY_MARGIN_DAYS=3
 ```
 
 ### 命令行手动调用
@@ -89,6 +99,10 @@ su -c "sh /data/adb/modules/keybox_sync/sync.sh --action"
 
 # 强制刷新 Keybox
 su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --force"
+
+# 单独检查/强制拉取官方 PIF 指纹
+su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-only"
+su -c "sh /data/adb/modules/keybox_sync/sync.sh --action --pif-force"
 
 # 查看同步日志
 su -c "cat /data/adb/keybox_sync/sync.log"

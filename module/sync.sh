@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.2.1)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.3.0)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -25,6 +25,8 @@ AUTO_SYNC_UPSTREAM=1
 PREFERRED_SOURCE="auto"
 CUSTOM_KEYBOX_URL=""
 FORCE_ON_ACTION=1
+AUTO_SYNC_PIF=1
+PIF_EXPIRY_MARGIN_DAYS=3
 
 # Built-in defaults (auto-refreshed from dpejoh/specter constants.sh when enabled)
 SPECTER_CONSTANTS_URL="https://raw.githubusercontent.com/dpejoh/specter/main/src/lib/constants.sh"
@@ -41,6 +43,8 @@ FORCE=0
 CRL_ONLY=0
 SYNC_UPSTREAM_NOW=0
 SET_MODE_VAL=""
+PIF_ONLY=0
+PIF_FORCE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,6 +54,8 @@ while [ $# -gt 0 ]; do
     --force) FORCE=1 ;;
     --crl-only) CRL_ONLY=1 ;;
     --sync-upstream) SYNC_UPSTREAM_NOW=1 ;;
+    --pif-only) PIF_ONLY=1 ;;
+    --pif-force) PIF_ONLY=1; PIF_FORCE=1 ;;
     --set-mode)
       shift
       SET_MODE_VAL="${1:-}" ;;
@@ -135,6 +141,10 @@ load_config() {
         case "$val" in ""|https://*) CUSTOM_KEYBOX_URL="$val" ;; esac ;;
       FORCE_ON_ACTION)
         case "$val" in 0|1) FORCE_ON_ACTION="$val" ;; esac ;;
+      AUTO_SYNC_PIF)
+        case "$val" in 0|1) AUTO_SYNC_PIF="$val" ;; esac ;;
+      PIF_EXPIRY_MARGIN_DAYS)
+        case "$val" in *[!0-9]*|"") ;; *) PIF_EXPIRY_MARGIN_DAYS="$val" ;; esac ;;
     esac
   done < "$CONFIG_FILE"
 }
@@ -437,6 +447,22 @@ if [ -n "$SET_MODE_VAL" ]; then
 fi
 
 load_config
+
+# Optional standalone PIF-only invocation
+run_pif_sync() {
+  [ -x "$MODDIR/pif_sync.sh" ] || return 0
+  if [ "${1:-0}" = "1" ]; then
+    sh "$MODDIR/pif_sync.sh" "--$MODE" --force
+  elif [ "$AUTO_SYNC_PIF" = "1" ]; then
+    sh "$MODDIR/pif_sync.sh" "--$MODE" || true
+  fi
+}
+
+if [ "$PIF_ONLY" = "1" ]; then
+  run_pif_sync "$PIF_FORCE"
+  exit $?
+fi
+
 load_upstream_cache
 
 TARGETS=$(resolve_targets)
@@ -664,6 +690,7 @@ LAST_SYNC=$NOW_UTC
 EOF
     chmod 600 "$STATE_FILE"
   fi
+  run_pif_sync 0
   update_desc "✅ $CUR_LABEL (exp $(fmt_date "$CUR_AFTER")) · checked $NOW_HHMM"
   exit 0
 fi
@@ -750,4 +777,5 @@ if [ "$_installed" != "1" ]; then
   exit 1
 fi
 
+run_pif_sync 0
 exit 0

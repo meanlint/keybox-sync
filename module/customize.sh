@@ -6,7 +6,7 @@ CONFIG_FILE="$STATE_DIR/config.env"
 
 ui_print " "
 ui_print "======================================"
-ui_print " KeyboxSync v1.2.1 - Auto Keybox Sync "
+ui_print " KeyboxSync v1.3.0 - Auto Keybox+PIF  "
 ui_print "======================================"
 ui_print " "
 
@@ -50,19 +50,29 @@ CUSTOM_KEYBOX_URL=""
 
 # Set to 1 (default) so tapping Action always performs an immediate fresh fetch
 FORCE_ON_ACTION=1
+
+# Set to 1 (default) to automatically refresh official Google Pixel Canary PIF fingerprint
+# Supports both PlayIntegrityFork (custom.pif.prop) and PlayIntegrityFix/Inject (pif.json)
+AUTO_SYNC_PIF=1
+
+# Refresh PIF fingerprint when remaining estimated validity is <= this many days (default: 3)
+PIF_EXPIRY_MARGIN_DAYS=3
 EOF
   chmod 600 "$CONFIG_FILE"
   ui_print "- Created default config: $CONFIG_FILE"
 else
-  # Preserve user config and append any new v1.1.0 keys if absent
+  # Preserve user config and append any new keys if absent
   grep -q '^ROTATE_MODE=' "$CONFIG_FILE" 2>/dev/null || printf '\nROTATE_MODE="newest"\n' >> "$CONFIG_FILE"
   grep -q '^CRL_CHECK_INTERVAL=' "$CONFIG_FILE" 2>/dev/null || printf 'CRL_CHECK_INTERVAL=1800\n' >> "$CONFIG_FILE"
   grep -q '^CATALOG_CHECK_INTERVAL=' "$CONFIG_FILE" 2>/dev/null || printf 'CATALOG_CHECK_INTERVAL=21600\n' >> "$CONFIG_FILE"
+  grep -q '^AUTO_SYNC_PIF=' "$CONFIG_FILE" 2>/dev/null || printf 'AUTO_SYNC_PIF=1\n' >> "$CONFIG_FILE"
+  grep -q '^PIF_EXPIRY_MARGIN_DAYS=' "$CONFIG_FILE" 2>/dev/null || printf 'PIF_EXPIRY_MARGIN_DAYS=3\n' >> "$CONFIG_FILE"
   ui_print "- Preserved existing config: $CONFIG_FILE"
 fi
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/sync.sh" 0 0 0755
+set_perm "$MODPATH/pif_sync.sh" 0 0 0755
 set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/uninstall.sh" 0 0 0755
