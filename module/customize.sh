@@ -6,7 +6,7 @@ CONFIG_FILE="$STATE_DIR/config.env"
 
 ui_print " "
 ui_print "======================================"
-ui_print " KeyboxSync - Minimal Auto Keybox Sync"
+ui_print " KeyboxSync v1.1.0 - Auto Keybox Sync "
 ui_print "======================================"
 ui_print " "
 
@@ -20,13 +20,23 @@ if [ ! -f "$CONFIG_FILE" ]; then
 # Target keystore engine: auto | teesim | tricky_store | both
 TARGET_ENGINE="auto"
 
-# Periodic background check interval in seconds (default: 21600 = 6 hours)
-CHECK_INTERVAL=21600
+# Rotation strategy:
+#   newest  - (default) upgrade automatically when upstream publishes a longer-lived keybox
+#   always  - always download & reinstall on every catalog check / boot
+#   healthy - keep current keybox until revoked, softbanned, or within EXPIRY_MARGIN_HOURS
+ROTATE_MODE="newest"
+
+# Fast Google CRL + local expiry check interval in seconds (default: 1800 = 30 min)
+# Makes ZERO requests to Specter catalog while current keybox is valid.
+CRL_CHECK_INTERVAL=1800
+
+# Full Specter catalog check interval in seconds (default: 21600 = 6 hours)
+CATALOG_CHECK_INTERVAL=21600
 
 # Rotate keybox when remaining validity is less than this many hours (default: 24)
 EXPIRY_MARGIN_HOURS=24
 
-# Upstream catalog sync interval in seconds (default: 86400 = 24 hours)
+# Upstream URL/alphabet refresh interval in seconds (default: 86400 = 24 hours)
 UPSTREAM_SYNC_INTERVAL=86400
 
 # Set to 1 to automatically refresh upstream URLs/alphabet from dpejoh/specter GitHub
@@ -38,12 +48,16 @@ PREFERRED_SOURCE="auto"
 # Optional: custom keybox URL (plain XML or standard Base64). When set, skips catalog.
 CUSTOM_KEYBOX_URL=""
 
-# Set to 1 if tapping Action button should always force-rotate even when healthy
-FORCE_ON_ACTION=0
+# Set to 1 (default) so tapping Action always performs an immediate fresh fetch
+FORCE_ON_ACTION=1
 EOF
   chmod 600 "$CONFIG_FILE"
   ui_print "- Created default config: $CONFIG_FILE"
 else
+  # Preserve user config and append any new v1.1.0 keys if absent
+  grep -q '^ROTATE_MODE=' "$CONFIG_FILE" 2>/dev/null || printf '\nROTATE_MODE="newest"\n' >> "$CONFIG_FILE"
+  grep -q '^CRL_CHECK_INTERVAL=' "$CONFIG_FILE" 2>/dev/null || printf 'CRL_CHECK_INTERVAL=1800\n' >> "$CONFIG_FILE"
+  grep -q '^CATALOG_CHECK_INTERVAL=' "$CONFIG_FILE" 2>/dev/null || printf 'CATALOG_CHECK_INTERVAL=21600\n' >> "$CONFIG_FILE"
   ui_print "- Preserved existing config: $CONFIG_FILE"
 fi
 
@@ -62,6 +76,7 @@ else
   ui_print "  KeyboxSync will auto-detect it on boot or Action tap."
 fi
 
+ui_print "- Mode: newest (30m Google CRL watch + 6h catalog sync + Action force refresh)"
 ui_print "- Zero prop spoofing, zero HMA overrides, zero system mounts."
-ui_print "- Done! Reboot or tap Action to run initial sync."
+ui_print "- Done! Reboot to activate background watcher."
 ui_print " "

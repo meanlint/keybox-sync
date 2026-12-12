@@ -1,6 +1,7 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
 STATE_DIR="/data/adb/keybox_sync"
+CONFIG_FILE="$STATE_DIR/config.env"
 PID_FILE="$STATE_DIR/daemon.pid"
 LOG_FILE="$STATE_DIR/sync.log"
 
@@ -15,6 +16,18 @@ if [ -f "$PID_FILE" ]; then
   fi
 fi
 
+read_num_cfg() {
+  _key="$1" _def="$2" _min="$3" _val=""
+  if [ -f "$CONFIG_FILE" ]; then
+    _val=$(sed -n "s/^${_key}=\([0-9][0-9]*\).*/\1/p" "$CONFIG_FILE" | tail -n 1)
+  fi
+  if [ -n "$_val" ] && [ "$_val" -ge "$_min" ]; then
+    echo "$_val"
+  else
+    echo "$_def"
+  fi
+}
+
 (
   echo $$ > "$PID_FILE"
   trap 'rm -f "$PID_FILE"' EXIT
@@ -27,7 +40,7 @@ fi
   done
   sleep 10
 
-  # Initial boot sync (with retries for network readiness)
+  # Initial full boot sync (with retries for network readiness)
   _try=0
   while [ "$_try" -lt 6 ]; do
     if sh "$MODDIR/sync.sh" --boot >> "$LOG_FILE" 2>&1; then
@@ -37,15 +50,24 @@ fi
     sleep 15
   done
 
-  # Lightweight periodic check loop
+  _last_catalog=$(date -u +%s 2>/dev/null || echo 0)
+
+  # Tiered lightweight periodic watcher:
+  # - Every CRL_CHECK_INTERVAL (default 30m): check local cert + Google CRL only (0 Specter hits)
+  #   If revoked or expiring soon, sync.sh automatically escalates to a full catalog rotation.
+  # - Every CATALOG_CHECK_INTERVAL (default 6h): run full catalog sync (softban + newest upgrade).
   while true; do
-    CHECK_INTERVAL=21600
-    if [ -f "$STATE_DIR/config.env" ]; then
-      # Safely extract numeric CHECK_INTERVAL
-      _ci=$(sed -n 's/^CHECK_INTERVAL=\([0-9][0-9]*\).*/\1/p' "$STATE_DIR/config.env" | tail -n 1)
-      [ -n "$_ci" ] && [ "$_ci" -ge 300 ] && CHECK_INTERVAL="$_ci"
+    _crl_int=$(read_num_cfg CRL_CHECK_INTERVAL 1800 300)
+    _cat_int=$(read_num_cfg CATALOG_CHECK_INTERVAL 21600 1800)
+    sleep "$_crl_int"
+
+    _now=$(date -u +%s 2>/dev/null || echo 0)
+    if [ $((_now - _last_catalog)) -ge "$_cat_int" ]; then
+      if sh "$MODDIR/sync.sh" --daemon >> "$LOG_FILE" 2>&1; then
+        _last_catalog="$_now"
+      fi
+    else
+      sh "$MODDIR/sync.sh" --daemon --crl-only >> "$LOG_FILE" 2>&1 || true
     fi
-    sleep "$CHECK_INTERVAL"
-    sh "$MODDIR/sync.sh" --daemon >> "$LOG_FILE" 2>&1 || true
   done
 ) &

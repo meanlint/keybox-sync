@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.1.0)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -16,13 +16,15 @@ TMP_DIR="$STATE_DIR/tmp.$$"
 
 # ---- Defaults ----
 TARGET_ENGINE="auto"
-CHECK_INTERVAL=21600
+ROTATE_MODE="newest"
+CRL_CHECK_INTERVAL=1800
+CATALOG_CHECK_INTERVAL=21600
 EXPIRY_MARGIN_HOURS=24
 UPSTREAM_SYNC_INTERVAL=86400
 AUTO_SYNC_UPSTREAM=1
 PREFERRED_SOURCE="auto"
 CUSTOM_KEYBOX_URL=""
-FORCE_ON_ACTION=0
+FORCE_ON_ACTION=1
 
 # Built-in defaults (auto-refreshed from dpejoh/specter constants.sh when enabled)
 SPECTER_CONSTANTS_URL="https://raw.githubusercontent.com/dpejoh/specter/main/src/lib/constants.sh"
@@ -36,6 +38,7 @@ SHUFFLED_ALPHABET="1dgWnocayqxU3r6vA5lCIPYfHmkV08b4tz+KMsp2NQ9LRXihODwSj7BEFJ/Zu
 
 MODE="manual"
 FORCE=0
+CRL_ONLY=0
 SYNC_UPSTREAM_NOW=0
 
 for arg in "$@"; do
@@ -44,6 +47,7 @@ for arg in "$@"; do
     --daemon) MODE="daemon" ;;
     --action) MODE="action" ;;
     --force) FORCE=1 ;;
+    --crl-only) CRL_ONLY=1 ;;
     --sync-upstream) SYNC_UPSTREAM_NOW=1 ;;
   esac
 done
@@ -82,7 +86,6 @@ fi
 
 # Atomic mkdir lock (avoid overlapping runs)
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  # Clear stale lock older than 5 minutes
   if [ -n "$("$BB" find "$LOCK_DIR" -maxdepth 0 -mmin +5 2>/dev/null || true)" ]; then
     rmdir "$LOCK_DIR" 2>/dev/null || true
     mkdir "$LOCK_DIR" 2>/dev/null || { log "Another sync is running, skipping."; exit 0; }
@@ -105,13 +108,16 @@ load_config() {
     esac
     key="${line%%=*}"
     val="${line#*=}"
-    # Strip optional surrounding double/single quotes
     val=$(printf '%s' "$val" | "$BB" sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'\''\(.*\)'\''$/\1/')
     case "$key" in
       TARGET_ENGINE)
         case "$val" in auto|teesim|tricky_store|both) TARGET_ENGINE="$val" ;; esac ;;
-      CHECK_INTERVAL)
-        case "$val" in *[!0-9]*|"") ;; *) [ "$val" -ge 300 ] && CHECK_INTERVAL="$val" ;; esac ;;
+      ROTATE_MODE)
+        case "$val" in newest|always|healthy) ROTATE_MODE="$val" ;; esac ;;
+      CRL_CHECK_INTERVAL)
+        case "$val" in *[!0-9]*|"") ;; *) [ "$val" -ge 300 ] && CRL_CHECK_INTERVAL="$val" ;; esac ;;
+      CATALOG_CHECK_INTERVAL|CHECK_INTERVAL)
+        case "$val" in *[!0-9]*|"") ;; *) [ "$val" -ge 1800 ] && CATALOG_CHECK_INTERVAL="$val" ;; esac ;;
       EXPIRY_MARGIN_HOURS)
         case "$val" in *[!0-9]*|"") ;; *) EXPIRY_MARGIN_HOURS="$val" ;; esac ;;
       UPSTREAM_SYNC_INTERVAL)
@@ -140,6 +146,25 @@ load_upstream_cache() {
         printf '%s' "$val" | "$BB" grep -Eq '^[A-Za-z0-9+/]{64}$' && eval "$key=\"\$val\"" ;;
     esac
   done < "$UPSTREAM_CACHE"
+}
+
+# Read cached label for a given serial from state.env
+read_cached_label() {
+  _want_ser="$1"
+  [ -f "$STATE_FILE" ] || { echo "local"; return 0; }
+  _cs="" ; _cv="" ; _cser=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      LAST_SOURCE=*) _cs="${line#*=}" ;;
+      LAST_VERSION=*) _cv="${line#*=}" ;;
+      LAST_SERIAL=*) _cser="${line#*=}" ;;
+    esac
+  done < "$STATE_FILE"
+  if [ -n "$_cs" ] && [ "$_cser" = "$_want_ser" ]; then
+    echo "$_cs #$_cv"
+  else
+    echo "local"
+  fi
 }
 
 # ---- HTTP download helper (uses busybox TLS wget, zero external deps) ----
@@ -329,7 +354,7 @@ validate_keybox_xml() {
 CRL_FILE="$TMP_DIR/google_crl.json"
 fetch_google_crl() {
   [ -s "$CRL_FILE" ] && return 0
-  fetch_url "$GOOGLE_CRL_URL" "$CRL_FILE" || true
+  fetch_url "$GOOGLE_CRL_URL" "$CRL_FILE" || return 1
 }
 
 is_serial_revoked() {
@@ -344,17 +369,15 @@ decode_blob() {
   _in="$1"
   _out="$2"
   rm -f "$_out"
-  if "$BB" grep -q '<AndroidAttestation>' "$_in" 2>/dev/null; then
+  if "$BB" grep -qF -- '<AndroidAttestation>' "$_in" 2>/dev/null; then
     cp -f "$_in" "$_out"
     return 0
   fi
-  # Try Specter substitution + base64
   if "$BB" tr "$SHUFFLED_ALPHABET" "$STD_ALPHABET" < "$_in" | "$BB" base64 -d > "$_out" 2>/dev/null; then
     if validate_keybox_xml "$_out"; then
       return 0
     fi
   fi
-  # Fallback: standard base64
   if "$BB" base64 -d < "$_in" > "$_out" 2>/dev/null; then
     if validate_keybox_xml "$_out"; then
       return 0
@@ -390,7 +413,6 @@ fmt_date() {
 # ======================== MAIN ========================
 load_config
 load_upstream_cache
-sync_upstream_defs
 
 TARGETS=$(resolve_targets)
 if [ -z "$TARGETS" ]; then
@@ -403,7 +425,57 @@ NOW_UTC=$(utc_ts_plus_hours 0)
 MARGIN_UTC=$(utc_ts_plus_hours "$EXPIRY_MARGIN_HOURS")
 NOW_HHMM=$("$BB" date '+%m-%d %H:%M')
 
-fetch_google_crl
+# Always fetch Google CRL first (lightweight Google CDN JSON)
+CRL_FETCHED=0
+if fetch_google_crl; then
+  CRL_FETCHED=1
+else
+  log "WARN: Could not fetch Google CRL (network offline?)"
+fi
+
+# ---- Inspect currently installed keybox ----
+CUR_VALID_LOCAL=0
+CUR_SER=""
+CUR_BEFORE=""
+CUR_AFTER=""
+CUR_LOCAL_REASON=""
+
+if [ -f "$PRIMARY_TARGET" ] && validate_keybox_xml "$PRIMARY_TARGET"; then
+  _cur_info=$(inspect_leaf_cert "$PRIMARY_TARGET" 2>/dev/null || echo "")
+  if [ -n "$_cur_info" ]; then
+    IFS='|' read -r CUR_SER CUR_BEFORE CUR_AFTER << EOF
+$_cur_info
+EOF
+    if [ "$CUR_BEFORE" \> "$NOW_UTC" ]; then
+      CUR_LOCAL_REASON="not yet valid"
+    elif [ "$CUR_AFTER" \< "$MARGIN_UTC" ]; then
+      CUR_LOCAL_REASON="expired or expiring within ${EXPIRY_MARGIN_HOURS}h (exp $(fmt_date "$CUR_AFTER"))"
+    elif [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$CUR_SER"; then
+      CUR_LOCAL_REASON="revoked in Google CRL"
+    else
+      CUR_VALID_LOCAL=1
+    fi
+  else
+    CUR_LOCAL_REASON="unreadable leaf certificate"
+  fi
+else
+  CUR_LOCAL_REASON="missing or invalid XML"
+fi
+
+# ---- Fast CRL-only path (0 Specter catalog hits when healthy) ----
+if [ "$CRL_ONLY" = "1" ] && [ "$FORCE" = "0" ]; then
+  if [ "$CUR_VALID_LOCAL" = "1" ]; then
+    _lbl=$(read_cached_label "$CUR_SER")
+    if [ "$CRL_FETCHED" = "1" ]; then
+      update_desc "✅ $_lbl (exp $(fmt_date "$CUR_AFTER")) · CRL ok $NOW_HHMM"
+    fi
+    exit 0
+  fi
+  log "Fast CRL check detected issue ($CUR_LOCAL_REASON); escalating to full sync!"
+fi
+
+# Refresh upstream URL/alphabet definitions if due
+sync_upstream_defs
 
 # ---- Custom URL mode ----
 if [ -n "$CUSTOM_KEYBOX_URL" ]; then
@@ -423,7 +495,7 @@ if [ -n "$CUSTOM_KEYBOX_URL" ]; then
   IFS='|' read -r _ser _before _after << EOF
 $_info
 EOF
-  if [ -n "$_ser" ] && is_serial_revoked "$_ser"; then
+  if [ -n "$_ser" ] && [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_ser"; then
     log "ERROR: Custom keybox serial $_ser is revoked by Google!"
     exit 1
   fi
@@ -437,7 +509,6 @@ CATALOG_FILE="$TMP_DIR/catalog.json"
 if ! fetch_url "$CATALOG_URL" "$CATALOG_FILE"; then
   log "WARN: Primary catalog failed, trying fallback..."
   if ! fetch_url "$CATALOG_URL_FALLBACK" "$CATALOG_FILE"; then
-    # Try refreshing upstream definitions once if not already refreshed
     SYNC_UPSTREAM_NOW=1
     sync_upstream_defs
     fetch_url "$CATALOG_URL" "$CATALOG_FILE" || fetch_url "$CATALOG_URL_FALLBACK" "$CATALOG_FILE" || {
@@ -447,65 +518,12 @@ if ! fetch_url "$CATALOG_URL" "$CATALOG_FILE"; then
   fi
 fi
 
-# ---- Check current installed keybox health ----
-CUR_HEALTHY=0
-CUR_DESC=""
-if [ "$FORCE" = "0" ] && [ -f "$PRIMARY_TARGET" ] && validate_keybox_xml "$PRIMARY_TARGET"; then
-  _cur_info=$(inspect_leaf_cert "$PRIMARY_TARGET" 2>/dev/null || echo "")
-  if [ -n "$_cur_info" ]; then
-    _cur_ser="" ; _cur_before="" ; _cur_after=""
-    IFS='|' read -r _cur_ser _cur_before _cur_after << EOF
-$_cur_info
-EOF
-
-    _reason=""
-    if [ "$_cur_before" \> "$NOW_UTC" ]; then
-      _reason="not yet valid"
-    elif [ "$_cur_after" \< "$MARGIN_UTC" ]; then
-      _reason="expired or expiring within ${EXPIRY_MARGIN_HOURS}h (exp $(fmt_date "$_cur_after"))"
-    elif is_serial_revoked "$_cur_ser"; then
-      _reason="revoked in Google CRL"
-    else
-      # Also check if catalog flags this serial as revoked or softbanned
-      _cat_hit=$("$BB" grep -o '{[^{}]*}' "$CATALOG_FILE" 2>/dev/null | "$BB" grep -i "\"serial\":\"0*$_cur_ser\"" | "$BB" head -n 1 || true)
-      if [ -n "$_cat_hit" ]; then
-        case "$_cat_hit" in
-          *'"revoked":true'*) _reason="revoked in catalog" ;;
-          *'"softbanned":true'*) _reason="softbanned in catalog" ;;
-        esac
-      fi
-    fi
-
-    if [ -z "$_reason" ]; then
-      CUR_HEALTHY=1
-      _label="local"
-      if [ -n "${_cat_hit:-}" ]; then
-        _cs=$(printf '%s' "$_cat_hit" | "$BB" sed -n 's/.*"source":"\([^"]*\)".*/\1/p')
-        _cv=$(printf '%s' "$_cat_hit" | "$BB" sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
-        [ -n "$_cs" ] && _label="$_cs #$_cv"
-      fi
-      CUR_DESC="✅ $_label (exp $(fmt_date "$_cur_after")) · checked $NOW_HHMM"
-      log "Current keybox healthy ($_label, serial=$_cur_ser, exp=$(fmt_date "$_cur_after")); skipping rotation."
-    else
-      log "Current keybox needs refresh: $_reason (serial=$_cur_ser)"
-    fi
-  else
-    log "Current keybox certificate unreadable; refreshing."
-  fi
-fi
-
-if [ "$CUR_HEALTHY" = "1" ]; then
-  update_desc "$CUR_DESC"
-  exit 0
-fi
-
-# ---- Select best candidate entries from catalog ----
+# ---- Build sorted candidate list from catalog ----
 # Output format per line: "<sort_exp>|<source>|<version>|<serial>"
 CANDIDATES="$TMP_DIR/candidates.txt"
 "$BB" grep -o '{[^{}]*}' "$CATALOG_FILE" 2>/dev/null | "$BB" awk -v margin="$MARGIN_UTC" -v pref="$PREFERRED_SOURCE" '
 {
   obj = $0
-  # Only consider full entries[] objects (have id + serial + revoked flag)
   if (index(obj, "\"id\":\"") == 0) next
   if (index(obj, "\"source\":\"") == 0) next
   if (index(obj, "\"revoked\":false") == 0) next
@@ -526,7 +544,6 @@ CANDIDATES="$TMP_DIR/candidates.txt"
     expt = substr(obj, RSTART+14, RLENGTH-15)
     gsub(/[^0-9]/, "", expt)
   } else if (index(obj, "\"rkp\":false") > 0) {
-    # Non-RKP long-lived hardware keybox
     expt = "99991231235959"
   } else {
     next
@@ -538,6 +555,70 @@ CANDIDATES="$TMP_DIR/candidates.txt"
   print expt "|" src "|" ver "|" ser
 }
 ' | "$BB" sort -t'|' -k1,1r > "$CANDIDATES"
+
+# ---- Decide whether current keybox should be kept or rotated ----
+NEED_ROTATE=1
+CUR_LABEL="local"
+
+if [ "$FORCE" = "0" ] && [ "$ROTATE_MODE" != "always" ] && [ "$CUR_VALID_LOCAL" = "1" ]; then
+  _cat_hit=$("$BB" grep -o '{[^{}]*}' "$CATALOG_FILE" 2>/dev/null | "$BB" grep -i "\"serial\":\"0*$CUR_SER\"" | "$BB" head -n 1 || true)
+  _cat_bad=""
+  if [ -n "$_cat_hit" ]; then
+    _cs=$(printf '%s' "$_cat_hit" | "$BB" sed -n 's/.*"source":"\([^"]*\)".*/\1/p')
+    _cv=$(printf '%s' "$_cat_hit" | "$BB" sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+    [ -n "$_cs" ] && CUR_LABEL="$_cs #$_cv"
+    case "$_cat_hit" in
+      *'"revoked":true'*) _cat_bad="revoked in catalog" ;;
+      *'"softbanned":true'*) _cat_bad="softbanned in catalog" ;;
+    esac
+  else
+    CUR_LABEL=$(read_cached_label "$CUR_SER")
+  fi
+
+  if [ -n "$_cat_bad" ]; then
+    log "Current keybox needs refresh: $_cat_bad (serial=$CUR_SER)"
+  elif [ "$ROTATE_MODE" = "healthy" ]; then
+    NEED_ROTATE=0
+    log "Current keybox healthy ($CUR_LABEL, serial=$CUR_SER, exp=$(fmt_date "$CUR_AFTER")); mode=healthy, skipping."
+  elif [ "$ROTATE_MODE" = "newest" ]; then
+    # Find the top non-CRL-revoked candidate in catalog
+    _top_line=""
+    while IFS='|' read -r _te _ts _tv _tser; do
+      [ -n "$_ts" ] || continue
+      if [ -n "$_tser" ] && [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_tser"; then
+        continue
+      fi
+      _top_line="$_te|$_ts|$_tv|$_tser"
+      break
+    done < "$CANDIDATES"
+
+    if [ -n "$_top_line" ]; then
+      IFS='|' read -r _top_exp _top_src _top_ver _top_ser << EOF
+$_top_line
+EOF
+      if [ "$_top_ser" = "$CUR_SER" ] || [ ! "$_top_exp" \> "$CUR_AFTER" ]; then
+        NEED_ROTATE=0
+        log "Already on freshest healthy keybox ($CUR_LABEL, serial=$CUR_SER, exp=$(fmt_date "$CUR_AFTER")); skipping."
+      else
+        log "Newer keybox available upstream: $_top_src #$_top_ver (exp $(fmt_date "$_top_exp") > current $(fmt_date "$CUR_AFTER")); upgrading!"
+      fi
+    else
+      NEED_ROTATE=0
+      log "Current keybox healthy ($CUR_LABEL, exp=$(fmt_date "$CUR_AFTER")); no newer candidate available."
+    fi
+  fi
+elif [ "$FORCE" = "1" ]; then
+  log "Force sync requested; rotating to freshest valid keybox..."
+elif [ "$ROTATE_MODE" = "always" ]; then
+  log "ROTATE_MODE=always; refreshing keybox..."
+else
+  log "Current keybox needs refresh: $CUR_LOCAL_REASON"
+fi
+
+if [ "$NEED_ROTATE" = "0" ]; then
+  update_desc "✅ $CUR_LABEL (exp $(fmt_date "$CUR_AFTER")) · checked $NOW_HHMM"
+  exit 0
+fi
 
 _cand_count=$("$BB" wc -l < "$CANDIDATES" 2>/dev/null || echo 0)
 if [ "$_cand_count" -eq 0 ]; then
@@ -554,8 +635,7 @@ while IFS='|' read -r _exp _src _ver _ser; do
   [ -n "$_src" ] || continue
   [ "$_tried" -ge 8 ] && break
 
-  # Pre-filter against live Google CRL before downloading
-  if [ -n "$_ser" ] && is_serial_revoked "$_ser"; then
+  if [ -n "$_ser" ] && [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_ser"; then
     log "Skip $_src #$_ver (serial $_ser is in Google CRL)"
     continue
   fi
@@ -572,7 +652,6 @@ while IFS='|' read -r _exp _src _ver _ser; do
   fi
 
   if ! decode_blob "$_raw" "$_dec"; then
-    # Refresh decode alphabet once if decode fails
     if [ "$_tried" -eq 1 ] && [ "$AUTO_SYNC_UPSTREAM" = "1" ]; then
       SYNC_UPSTREAM_NOW=1
       sync_upstream_defs
@@ -597,7 +676,7 @@ EOF
     log "WARN: $_src #$_ver cert out of validity window (exp=$(fmt_date "$_new_after"))"
     continue
   fi
-  if is_serial_revoked "$_new_ser"; then
+  if [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_new_ser"; then
     log "WARN: $_src #$_ver leaf serial $_new_ser is revoked by Google"
     continue
   fi
