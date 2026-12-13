@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.7)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.8)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -34,6 +34,7 @@ AUTO_SYNC_UPSTREAM=1
 PREFERRED_SOURCE="auto"
 CUSTOM_KEYBOX_URL=""
 FORCE_ON_ACTION=1
+STRICT_RKP_FILTER=1
 AUTO_SYNC_PIF=1
 PIF_EXPIRY_MARGIN_DAYS=3
 
@@ -154,6 +155,8 @@ load_config() {
         case "$val" in ""|https://*) CUSTOM_KEYBOX_URL="$val" ;; esac ;;
       FORCE_ON_ACTION)
         case "$val" in 0|1) FORCE_ON_ACTION="$val" ;; esac ;;
+      STRICT_RKP_FILTER)
+        case "$val" in 0|1) STRICT_RKP_FILTER="$val" ;; esac ;;
       AUTO_SYNC_PIF)
         case "$val" in 0|1) AUTO_SYNC_PIF="$val" ;; esac ;;
       PIF_EXPIRY_MARGIN_DAYS)
@@ -378,7 +381,8 @@ utc_ts_plus_hours() {
 }
 
 # ---- Inspect first leaf X.509 certificate in keybox.xml ----
-# Prints: "<serial_hex>|<not_before_utc>|<not_after_utc>"
+# Prints: "<serial_hex>|<not_before_utc>|<not_after_utc>|<rkp_status>"
+# rkp_status values: non_rkp | approved_green | approved | orange | yellow | red | not_approved | unapproved
 inspect_leaf_cert() {
   _kb="$1"
   [ -f "$_kb" ] || return 1
@@ -433,9 +437,44 @@ inspect_leaf_cert() {
       if (!tlv(p,vend)) exit 1; before=xtime(start,end); p=nextpos
       if (!tlv(p,vend)) exit 1; after=xtime(start,end)
       if (before=="" || after=="") exit 1
-      print serial "|" before "|" after
+
+      # Inspect Google RKP provisioningInfo extension (OID 1.3.6.1.4.1.11129.2.1.30)
+      rkp="non_rkp"
+      oid_pos=index(hex, "060a2b06010401d67902011e")
+      if (oid_pos > 0) {
+        ext_p=oid_pos+24
+        if (tlv(ext_p,limit) && tag=="01") ext_p=nextpos
+        if (tlv(ext_p,limit) && tag=="04") {
+          ext_hex=substr(hex, start, end-start+1)
+          if (index(ext_hex, "4e4f545f415050524f564544") > 0) {
+            rkp="not_approved"
+          } else if (index(ext_hex, "08666f72616e6765") > 0) {
+            rkp="orange"
+          } else if (index(ext_hex, "086679656c6c6f77") > 0) {
+            rkp="yellow"
+          } else if (index(ext_hex, "0863726564") > 0) {
+            rkp="red"
+          } else if (index(ext_hex, "415050524f564544") > 0) {
+            if (index(ext_hex, "0865677265656e") > 0) rkp="approved_green"
+            else rkp="approved"
+          } else {
+            rkp="unapproved"
+          }
+        } else {
+          rkp="unapproved"
+        }
+      }
+      print serial "|" before "|" after "|" rkp
     }
   '
+}
+
+is_rkp_acceptable() {
+  [ "$STRICT_RKP_FILTER" = "0" ] && return 0
+  case "${1:-non_rkp}" in
+    non_rkp|approved|approved_green) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # ---- Validate basic XML structure ----
@@ -915,6 +954,8 @@ CUR_VALID_LOCAL=0
 CUR_SER=""
 CUR_BEFORE=""
 CUR_AFTER=""
+CUR_RKP="non_rkp"
+CUR_RKP_BAD=0
 CUR_LOCAL_REASON=""
 
 if [ -f "$PRIMARY_TARGET" ] && \
@@ -922,7 +963,7 @@ if [ -f "$PRIMARY_TARGET" ] && \
     ([ "$ACTIVE_ENGINE" != "yaap" ] && validate_keybox_xml "$PRIMARY_TARGET")); then
   _cur_info=$(inspect_leaf_cert "$PRIMARY_TARGET" 2>/dev/null || echo "")
   if [ -n "$_cur_info" ]; then
-    IFS='|' read -r CUR_SER CUR_BEFORE CUR_AFTER << EOF
+    IFS='|' read -r CUR_SER CUR_BEFORE CUR_AFTER CUR_RKP << EOF
 $_cur_info
 EOF
     if [ "$CUR_BEFORE" \> "$NOW_UTC" ]; then
@@ -931,6 +972,9 @@ EOF
       CUR_LOCAL_REASON="expired or expiring within ${EXPIRY_MARGIN_HOURS}h (exp $(fmt_date "$CUR_AFTER"))"
     elif [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$CUR_SER"; then
       CUR_LOCAL_REASON="revoked in Google CRL"
+    elif ! is_rkp_acceptable "${CUR_RKP:-non_rkp}"; then
+      CUR_RKP_BAD=1
+      CUR_LOCAL_REASON="bad RKP state ($CUR_RKP)"
     else
       CUR_VALID_LOCAL=1
     fi
@@ -948,6 +992,10 @@ if [ "$CRL_ONLY" = "1" ] && [ "$FORCE" = "0" ]; then
     if [ "$CRL_FETCHED" = "1" ]; then
       update_status_desc "$_lbl" "$CUR_AFTER" "CRL ok"
     fi
+    exit 0
+  elif [ "$CUR_RKP_BAD" = "1" ]; then
+    # Do not hammer Specter every 30m while waiting for clean APPROVED/green RKP upstream;
+    # catalog checks (boot / 6h / manual Action) will upgrade as soon as one appears.
     exit 0
   fi
   log "Fast CRL check detected issue ($CUR_LOCAL_REASON); escalating to full sync!"
@@ -974,12 +1022,16 @@ if [ -n "$CUSTOM_KEYBOX_URL" ]; then
     exit 1
   fi
   _info=$(inspect_leaf_cert "$_dec" || echo "")
-  _ser="" ; _before="" ; _after=""
-  IFS='|' read -r _ser _before _after << EOF
+  _ser="" ; _before="" ; _after="" ; _rkp="non_rkp"
+  IFS='|' read -r _ser _before _after _rkp << EOF
 $_info
 EOF
   if [ -n "$_ser" ] && [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_ser"; then
     log "ERROR: Custom keybox serial $_ser is revoked by Google!"
+    exit 1
+  fi
+  if ! is_rkp_acceptable "$_rkp"; then
+    log "ERROR: Custom keybox has bad RKP state ($_rkp; orange/NOT_APPROVED); rejected by STRICT_RKP_FILTER=1"
     exit 1
   fi
   if ! install_keybox_file "$_dec" "$TARGETS"; then
@@ -1145,6 +1197,7 @@ log "Found $_cand_count candidate keybox(es); trying best available..."
 
 _tried=0
 _installed=0
+_rkp_rejected=0
 while IFS='|' read -r _exp _src _ver _ser; do
   [ -n "$_src" ] || continue
   [ "$_tried" -ge 8 ] && break
@@ -1186,8 +1239,8 @@ while IFS='|' read -r _exp _src _ver _ser; do
     log "WARN: Could not parse leaf certificate of $_src #$_ver"
     continue
   fi
-  _new_ser="" ; _new_before="" ; _new_after=""
-  IFS='|' read -r _new_ser _new_before _new_after << EOF
+  _new_ser="" ; _new_before="" ; _new_after="" ; _new_rkp="non_rkp"
+  IFS='|' read -r _new_ser _new_before _new_after _new_rkp << EOF
 $_new_info
 EOF
 
@@ -1197,6 +1250,11 @@ EOF
   fi
   if [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_new_ser"; then
     log "WARN: $_src #$_ver leaf serial $_new_ser is revoked by Google"
+    continue
+  fi
+  if ! is_rkp_acceptable "$_new_rkp"; then
+    _rkp_rejected=$((_rkp_rejected + 1))
+    log "Skip $_src #$_ver (RKP state=$_new_rkp; rejected by STRICT_RKP_FILTER=1)"
     continue
   fi
 
@@ -1215,12 +1273,24 @@ EOF
   chmod 600 "$STATE_FILE"
   _installed_lbl="$_src #$_ver"
   _installed_after="$_new_after"
-  log "SUCCESS: Installed $_src #$_ver (engine=$ACTIVE_ENGINE, serial=$_new_ser, exp=$(fmt_date "$_new_after"))"
+  log "SUCCESS: Installed $_src #$_ver (engine=$ACTIVE_ENGINE, rkp=$_new_rkp, serial=$_new_ser, exp=$(fmt_date "$_new_after"))"
   _installed=1
   break
 done < "$CANDIDATES"
 
 if [ "$_installed" != "1" ]; then
+  if [ "$CUR_VALID_LOCAL" = "1" ]; then
+    log "NOTE: No better clean keybox upstream (skipped $_rkp_rejected bad-RKP candidate(s)); keeping healthy local keybox ($CUR_LABEL, rkp=$CUR_RKP, exp=$(fmt_date "$CUR_AFTER"))."
+    run_pif_sync 0
+    update_status_desc "$CUR_LABEL" "$CUR_AFTER" "kept"
+    exit 0
+  fi
+  if [ "$_rkp_rejected" -gt 0 ]; then
+    log "WARN: Upstream has no clean APPROVED/green or non-RKP keybox (rejected $_rkp_rejected orange/NOT_APPROVED candidate(s)); existing file untouched."
+    run_pif_sync 0
+    update_desc "⚠️ Upstream has no clean APPROVED/green keybox · $NOW_HHMM"
+    exit 1
+  fi
   log "ERROR: All tried candidates failed validation or were revoked"
   update_desc "❌ Keybox sync failed · $NOW_HHMM"
   exit 1

@@ -6,7 +6,7 @@ CONFIG_FILE="$STATE_DIR/config.env"
 
 ui_print " "
 ui_print "======================================"
-ui_print " KeyboxSync v1.4.7 - Auto Keybox+PIF  "
+ui_print " KeyboxSync v1.4.8 - Auto Keybox+PIF  "
 ui_print "======================================"
 ui_print " "
 
@@ -53,6 +53,10 @@ CUSTOM_KEYBOX_URL=""
 
 # Set to 1 (default) so tapping Action always performs an immediate fresh fetch
 FORCE_ON_ACTION=1
+
+# Set to 1 (default) to reject bad RKP keyboxes (orange/yellow/red unlocked BL or NOT_APPROVED)
+# and never overwrite a healthy local keybox with them
+STRICT_RKP_FILTER=1
 
 # Set to 1 (default) to automatically refresh official Google Pixel Canary PIF fingerprint
 # Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json), and YAAP Native RRO

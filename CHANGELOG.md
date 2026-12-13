@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.8
+- **Strict Pure-BusyBox RKP `provisioningInfo` Filter (`sync.sh`, `customize.sh`, `webroot/index.html`)**:
+  - Parses Google RKP `provisioningInfo` extension (OID `1.3.6.1.4.1.11129.2.1.30`) directly inside `inspect_leaf_cert()` using pure BusyBox `od`/`awk` (zero external binaries)
+  - Automatically skips unusable RKP keyboxes marked `orange` / `yellow` / `red` (unlocked bootloader) or `NOT_APPROVED` when `STRICT_RKP_FILTER=1` (default, toggleable in WebUI), accepting only `APPROVED + green`, clean v1 `APPROVED`, or traditional non-RKP keyboxes
+  - **Non-destructive guard**: if the locally installed keybox is already valid & clean (e.g. a private keybox or clean `#63`) and all upstream candidates are rejected as `orange` / `NOT_APPROVED`, keeps the local keybox untouched (never downgrading/overwriting it even in `newest` mode) and still refreshes PIF fingerprints normally
+
 ## v1.4.7
 - **Restored YAAP Native `cert_sdk` Behavior (`pif_sync.sh`)**:
   - Reverted the `v1.4.5` change that overrode YAAP's dynamic RRO `android:string/cert_sdk` with the fetched Pixel's `DEVICE_INITIAL_SDK_INT`

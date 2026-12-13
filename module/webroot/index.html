@@ -256,7 +256,7 @@
 <body>
   <div class="header">
     <div class="title">KeyboxSync</div>
-    <span class="badge" id="verBadge">v1.4.7</span>
+    <span class="badge" id="verBadge">v1.4.8</span>
   </div>
 
   <div class="card">
@@ -368,6 +368,13 @@
         <option value="3">提前 3 天</option>
         <option value="7">提前 7 天</option>
         <option value="14">提前 14 天</option>
+      </select>
+    </div>
+    <div class="row">
+      <div><label>严格过滤废 RKP 证书</label><small>自动跳过解锁态 (orange) 与 NOT_APPROVED，防覆盖好证书</small></div>
+      <select id="cfgStrictRkp">
+        <option value="1">开启 (推荐)</option>
+        <option value="0">关闭</option>
       </select>
     </div>
     <div class="row">
@@ -570,6 +577,7 @@ async function loadAll() {
     setSelectVal("cfgPifEngine", cfg.PIF_TARGET_ENGINE || "auto", "auto");
     setSelectVal("cfgAutoPif", cfg.AUTO_SYNC_PIF !== undefined ? cfg.AUTO_SYNC_PIF : "1", "1");
     setSelectVal("cfgPifDays", cfg.PIF_EXPIRY_MARGIN_DAYS || "3", "3");
+    setSelectVal("cfgStrictRkp", cfg.STRICT_RKP_FILTER !== undefined ? cfg.STRICT_RKP_FILTER : "1", "1");
     setSelectVal("cfgForceAction", cfg.FORCE_ON_ACTION !== undefined ? cfg.FORCE_ON_ACTION : "1", "1");
     document.getElementById("cfgCustomUrl").value = cfg.CUSTOM_KEYBOX_URL || "";
     document.getElementById("logBox").textContent = logs;
@@ -601,6 +609,7 @@ async function saveConfig() {
   const cat = document.getElementById("cfgCat").value;
   const autoPif = document.getElementById("cfgAutoPif").value;
   const pifDays = document.getElementById("cfgPifDays").value;
+  const strictRkp = document.getElementById("cfgStrictRkp").value;
   const foa = document.getElementById("cfgForceAction").value;
   const url = document.getElementById("cfgCustomUrl").value.trim();
 
@@ -627,6 +636,7 @@ async function saveConfig() {
     `PREFERRED_SOURCE="${prefSrc}"`,
     `CUSTOM_KEYBOX_URL="${safeUrl}"`,
     `FORCE_ON_ACTION=${foa}`,
+    `STRICT_RKP_FILTER=${strictRkp}`,
     `AUTO_SYNC_PIF=${autoPif}`,
     `PIF_EXPIRY_MARGIN_DAYS=${pifDays}`
   ].join("\n") + "\n";
