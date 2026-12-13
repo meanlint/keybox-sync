@@ -1,7 +1,7 @@
 id=keybox_sync
 name=KeyboxSync
-version=v1.4.6
-versionCode=146
+version=v1.4.7
+versionCode=147
 author=meanlint
 description=Minimal automatic Keybox + official PIF fingerprint sync (TEESim/TrickyStore/YAAP Native) with WebUI (zero prop/HMA/mount side effects)
 updateJson=https://raw.githubusercontent.com/meanlint/keybox-sync/main/update.json

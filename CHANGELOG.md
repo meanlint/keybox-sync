@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.4.7
+- **Restored YAAP Native `cert_sdk` Behavior (`pif_sync.sh`)**:
+  - Reverted the `v1.4.5` change that overrode YAAP's dynamic RRO `android:string/cert_sdk` with the fetched Pixel's `DEVICE_INITIAL_SDK_INT`
+  - Now preserves YAAP's own built-in `cert_sdk` value (`${BUILTIN_SDK:-32}`) so YAAP's native `PixelPropsUtils` behavior remains unmodified (while `PlayIntegrityFork` / `PlayIntegrityFix` module backend continues to use exact Pixel `DEVICE_INITIAL_SDK_INT` mapping + self-healing)
+
 ## v1.4.6
 - **Smart Boot / Delayed-Proxy PIF Retry (`service.sh`, `pif_sync.sh`)**:
   - Previously, if Keybox boot sync succeeded before a VPN/proxy finished starting, `sync.sh` swallowed the `pif_sync.sh` failure (`flash.android.com` unreachable) and `service.sh` waited a full 6 hours before retrying PIF

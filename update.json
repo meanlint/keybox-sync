@@ -1,6 +1,6 @@
 {
-  "version": "v1.4.6",
-  "versionCode": 146,
-  "zipUrl": "https://github.com/meanlint/keybox-sync/releases/download/v1.4.6/KeyboxSync-v1.4.6.zip",
+  "version": "v1.4.7",
+  "versionCode": 147,
+  "zipUrl": "https://github.com/meanlint/keybox-sync/releases/download/v1.4.7/KeyboxSync-v1.4.7.zip",
   "changelog": "https://raw.githubusercontent.com/meanlint/keybox-sync/main/CHANGELOG.md"
 }
