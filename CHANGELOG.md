@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.4.4
+- **Fixed YAAP 17 `cmd overlay fabricate --file` SELinux `{ open }` denial (`pif_sync.sh`)**:
+  - Live YAAP 17 `auditd` verified that `OverlayManagerShellCommand.addOverlayValuesFromXml` opens `--file` via `new FileInputStream(file)` directly inside `system_server`, where SELinux denies `{ open }` on `shell_data_file` (`/data/local/tmp`) as well as `adb_data_file` (`/data/adb`)
+  - Now stages the transient fabricate XML inside `/data/system/` (`u:object_r:system_data_file:s0`, `chmod 644`, `chown 1000:1000`, immediately deleted after `fabricate`) — the exact directory/label `OverlayManagerService` natively owns and reads
+
 ## v1.4.3
 - **Fixed YAAP 17 `cmd: Failure calling service settings: Failed transaction (2147483646)` (SELinux `adb_data_file` Binder FD transfer denial)**:
   - Root cause verified via live device `auditd`: Android's `cmd` transfers `stdin`/`stdout`/`stderr` FDs (and `--file`) via Binder to `system_server`, which SELinux strictly blocks from reading/writing `/data/adb/...` (`u:object_r:adb_data_file:s0`, such as `candidates.txt`, `yaap_live.xml`, `sync.log`, or `yaap_pif.xml`)

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.3)
+# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.4)
 # Fetches directly from Google's official developer/flash servers (no 3rd-party relay)
 # Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json),
 # and YAAP Native PIF (CertifiedPropsOverlay + dynamic fabricated RRO with anti-downgrade)
@@ -18,6 +18,8 @@ YAAP_BUILTIN_CACHE="$STATE_DIR/yaap_builtin_pif.env"
 TMP_DIR="$STATE_DIR/pif_tmp.$$"
 IPC_TMP_DIR="${KEYBOX_SYNC_IPC_TMP_DIR:-/data/local/tmp}"
 [ -d "$IPC_TMP_DIR" ] && [ -w "$IPC_TMP_DIR" ] || IPC_TMP_DIR="$TMP_DIR"
+SYS_XML_DIR="${KEYBOX_SYNC_SYS_XML_DIR:-/data/system}"
+[ -d "$SYS_XML_DIR" ] && [ -w "$SYS_XML_DIR" ] || SYS_XML_DIR="$IPC_TMP_DIR"
 
 YAAP_OVERLAY_NAME="yaap_pif_dynamic"
 YAAP_OVERLAY_ID="com.android.shell:${YAAP_OVERLAY_NAME}"
@@ -57,7 +59,7 @@ log() {
 
 mkdir -p "$STATE_DIR" "$TMP_DIR"
 chmod 700 "$STATE_DIR" "$TMP_DIR"
-trap 'rm -rf "$TMP_DIR"; rm -f "$IPC_TMP_DIR"/.kbsync_pif_*."$$" "$IPC_TMP_DIR"/.kbsync_pif_xml."$$".xml 2>/dev/null || true' EXIT
+trap 'rm -rf "$TMP_DIR"; rm -f "$IPC_TMP_DIR"/.kbsync_pif_*."$$" "$SYS_XML_DIR"/.kbsync_pif_xml."$$".xml 2>/dev/null || true' EXIT
 
 # ---- Load relevant config keys ----
 if [ -f "$CONFIG_FILE" ]; then
@@ -546,8 +548,10 @@ apply_yaap_overlay() {
     return 1
   fi
 
-  # Place XML in /data/local/tmp (shell_data_file) so system_server SELinux can read it cleanly
-  _ayo_xml="$IPC_TMP_DIR/.kbsync_pif_xml.$$.xml"
+  # Stage XML in /data/system (u:object_r:system_data_file:s0) because OverlayManagerShellCommand
+  # opens --file directly via FileInputStream inside system_server (which SELinux denies { open }
+  # on both adb_data_file and shell_data_file).
+  _ayo_xml="$SYS_XML_DIR/.kbsync_pif_xml.$$.xml"
   _ayo_e_dev=$(xml_escape "$_ayo_dev")
   _ayo_e_fp=$(xml_escape "$_ayo_fp")
   _ayo_e_mod=$(xml_escape "$_ayo_mod")
@@ -566,7 +570,8 @@ apply_yaap_overlay() {
 </overlay>
 EOF
   chmod 644 "$_ayo_xml" 2>/dev/null || true
-  chcon u:object_r:shell_data_file:s0 "$_ayo_xml" 2>/dev/null || true
+  chown 1000:1000 "$_ayo_xml" 2>/dev/null || true
+  chcon u:object_r:system_data_file:s0 "$_ayo_xml" 2>/dev/null || true
 
   if ! cmd overlay fabricate --target android --name "$YAAP_OVERLAY_NAME" --file "$_ayo_xml" </dev/null >/dev/null 2>&1; then
     rm -f "$_ayo_xml"
