@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.4)
+# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.5)
 # Fetches directly from Google's official developer/flash servers (no 3rd-party relay)
 # Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json),
 # and YAAP Native PIF (CertifiedPropsOverlay + dynamic fabricated RRO with anti-downgrade)
@@ -709,13 +709,22 @@ else
     [ "$_cache_exp_ep" -gt 0 ] && CACHE_REM_DAYS=$(( (_cache_exp_ep - NOW_EPOCH) / 86400 ))
   fi
 
+  CACHE_SDK_BAD=0
+  if [ -n "$CACHE_DEV" ] && [ -n "$CACHE_SDK" ]; then
+    _cexp_sdk=$(get_pixel_initial_sdk "$CACHE_DEV")
+    if [ "$CACHE_SDK" != "$_cexp_sdk" ]; then
+      CACHE_SDK_BAD=1
+      log "WARN: Cached YAAP overlay has mismatched cert_sdk=$CACHE_SDK for $CACHE_DEV (expected $_cexp_sdk); refreshing to self-heal"
+    fi
+  fi
+
   if [ "$FORCE" = "0" ]; then
     if [ "$BUILTIN_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
       # Stage 1: Built-in fingerprint is fresh
       if [ "$OVERLAY_ACTIVE" = "1" ]; then
         _cache_spl_int=$(ymd_to_int "$CACHE_SPL")
         _bi_spl_int=$(ymd_to_int "$BUILTIN_SPL")
-        if [ -n "$_cache_spl_int" ] && [ -n "$_bi_spl_int" ] && \
+        if [ "$CACHE_SDK_BAD" = "0" ] && [ -n "$_cache_spl_int" ] && [ -n "$_bi_spl_int" ] && \
            [ "$_cache_spl_int" -gt "$_bi_spl_int" ] && \
            [ "$CACHE_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
           save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "${CACHE_ID:-unknown}" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "$CACHE_EXP"
@@ -734,7 +743,7 @@ else
       fi
     else
       # Stage 2: Built-in is expiring/expired; check if cached dynamic overlay is fresh and newer
-      if [ -n "$CACHE_FP" ] && [ -n "$CACHE_SPL" ] && [ "$CACHE_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
+      if [ "$CACHE_SDK_BAD" = "0" ] && [ -n "$CACHE_FP" ] && [ -n "$CACHE_SPL" ] && [ "$CACHE_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
         _cache_cmp=0
         compare_with_builtin "$CACHE_SPL" "$CACHE_ID" "$CACHE_FP" || _cache_cmp=$?
         if [ "$_cache_cmp" = "0" ]; then
@@ -946,21 +955,21 @@ if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
   fi
 
   # Skip redundant re-fabricate + GMS kill if upstream Canary has not advanced past active overlay
-  if [ "$FORCE" = "0" ] && [ "$OVERLAY_ACTIVE" = "1" ] && [ -n "$CACHE_ID" ]; then
+  if [ "$FORCE" = "0" ] && [ "$CACHE_SDK_BAD" = "0" ] && [ "$OVERLAY_ACTIVE" = "1" ] && [ -n "$CACHE_ID" ]; then
     if ! is_pif_strictly_newer "$SECURITY_PATCH" "$ID" "${CACHE_SPL:-0000-00-00}" "$CACHE_ID"; then
-      save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "$CACHE_ID" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "${CACHE_EXP:-$CANARY_EXP_DATE}"
+      save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "$CACHE_ID" "$CACHE_SPL" "${CACHE_SDK:-$DEVICE_INITIAL_SDK_INT}" "${CACHE_REL:-unknown}" "${CACHE_EXP:-$CANARY_EXP_DATE}"
       log "Upstream Google Canary ($ID, SPL=$SECURITY_PATCH) is not newer than active YAAP overlay ($CACHE_MOD / $CACHE_ID, SPL=$CACHE_SPL); skipping reapply."
       exit 0
     fi
   fi
 
-  _yaap_sdk="${BUILTIN_SDK:-32}"
+  _yaap_sdk="$DEVICE_INITIAL_SDK_INT"
   if ! apply_yaap_overlay "$DEVICE" "$FINGERPRINT" "$MODEL" "$SECURITY_PATCH" "$_yaap_sdk"; then
     log "ERROR: Failed to apply YAAP dynamic RRO overlay"
     exit 1
   fi
   save_pif_state_yaap_overlay "$DEVICE" "$FINGERPRINT" "$MODEL" "$ID" "$SECURITY_PATCH" "$_yaap_sdk" "$CANARY_REL_DATE" "$CANARY_EXP_DATE"
-  log "SUCCESS: Applied YAAP dynamic RRO overlay ($MODEL / $ID, SPL=$SECURITY_PATCH > built-in $BUILTIN_SPL, exp=$CANARY_EXP_DATE)"
+  log "SUCCESS: Applied YAAP dynamic RRO overlay ($MODEL / $ID, SPL=$SECURITY_PATCH > built-in $BUILTIN_SPL, sdk=$_yaap_sdk, exp=$CANARY_EXP_DATE)"
   exit 0
 fi
 

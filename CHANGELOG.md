@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.4.5
+- **Fixed YAAP Dynamic RRO `cert_sdk` mismatch (`pif_sync.sh`)**:
+  - Previously wrote YAAP's legacy built-in `cert_sdk=32` into `com.android.shell:yaap_pif_dynamic`, which conflicts with Android 13+ Pixel fingerprints (e.g. `akita` Pixel 8a requires `34`, `blazer` Pixel 10 Pro requires `36`) when `PixelPropsUtils` injects `DEVICE_INITIAL_SDK_INT` into `com.android.vending` and `com.google.android.gms.unstable`
+  - Now writes the exact matched `DEVICE_INITIAL_SDK_INT` for the fetched Pixel device into `android:string/cert_sdk`, and automatically self-heals cached YAAP overlays with mismatched `cert_sdk`
+
 ## v1.4.4
 - **Fixed YAAP 17 `cmd overlay fabricate --file` SELinux `{ open }` denial (`pif_sync.sh`)**:
   - Live YAAP 17 `auditd` verified that `OverlayManagerShellCommand.addOverlayValuesFromXml` opens `--file` via `new FileInputStream(file)` directly inside `system_server`, where SELinux denies `{ open }` on `shell_data_file` (`/data/local/tmp`) as well as `adb_data_file` (`/data/adb`)
