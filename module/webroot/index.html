@@ -256,7 +256,7 @@
 <body>
   <div class="header">
     <div class="title">KeyboxSync</div>
-    <span class="badge" id="verBadge">v1.4.2</span>
+    <span class="badge" id="verBadge">v1.4.3</span>
   </div>
 
   <div class="card">
@@ -473,11 +473,14 @@ async function loadAll() {
       if ([ -d /data/adb/modules/teesim ] && [ ! -f /data/adb/modules/teesim/disable ]) || ([ -d /data/adb/modules/teesimulator ] && [ ! -f /data/adb/modules/teesimulator/disable ]); then _has_tee=1; fi
       _has_ts=0
       if [ -d /data/adb/modules/tricky_store ] && [ ! -f /data/adb/modules/tricky_store/disable ]; then _has_ts=1; fi
+      _ov_tmp="/data/local/tmp/.kbsync_ui_$$"
+      : > "$_ov_tmp" 2>/dev/null && chcon u:object_r:shell_data_file:s0 "$_ov_tmp" 2>/dev/null || true
+      command -v cmd >/dev/null 2>&1 && cmd overlay list android </dev/null >"$_ov_tmp" 2>/dev/null || true
       _is_yaap=0
-      if [ -f /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk ]; then _is_yaap=1
-      elif command -v cmd >/dev/null 2>&1 && cmd overlay list android 2>/dev/null | grep -q "android.yaap.certifiedprops.overlay"; then _is_yaap=1; fi
+      if [ -f /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk ] || grep -q "android.yaap.certifiedprops.overlay" "$_ov_tmp" 2>/dev/null; then _is_yaap=1; fi
       _yaap_ov=0
-      if command -v cmd >/dev/null 2>&1 && cmd overlay list android 2>/dev/null | grep -qE '^\\[x\\][[:space:]]+com\\.android\\.shell:yaap_pif_dynamic$'; then _yaap_ov=1; fi
+      if grep -qE '^\\[x\\][[:space:]]+com\\.android\\.shell:yaap_pif_dynamic$' "$_ov_tmp" 2>/dev/null; then _yaap_ov=1; fi
+      rm -f "$_ov_tmp" 2>/dev/null || true
       echo "HAS_TEE=$_has_tee"
       echo "HAS_TS=$_has_ts"
       echo "IS_YAAP=$_is_yaap"

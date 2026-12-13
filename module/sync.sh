@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.2)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.3)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -19,6 +19,8 @@ YAAP_KEYBOX_MIRROR="$STATE_DIR/yaap_keybox.xml"
 LOG_FILE="$STATE_DIR/sync.log"
 LOCK_DIR="$STATE_DIR/sync.lock"
 TMP_DIR="$STATE_DIR/tmp.$$"
+IPC_TMP_DIR="${KEYBOX_SYNC_IPC_TMP_DIR:-/data/local/tmp}"
+[ -d "$IPC_TMP_DIR" ] && [ -w "$IPC_TMP_DIR" ] || IPC_TMP_DIR="$TMP_DIR"
 
 # ---- Defaults ----
 TARGET_ENGINE="auto"
@@ -117,7 +119,7 @@ fi
 
 mkdir -p "$TMP_DIR"
 chmod 700 "$TMP_DIR"
-trap 'rm -rf "$TMP_DIR"; rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+trap 'rm -rf "$TMP_DIR"; rm -f "$IPC_TMP_DIR"/.kbsync_*."$$" 2>/dev/null || true; rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
 
 # ---- Load user config safely (whitelisted keys only) ----
 load_config() {
@@ -272,7 +274,17 @@ has_active_tricky_store() {
 detect_yaap_rom() {
   [ -f "$YAAP_OVERLAY_APK" ] && return 0
   if command -v cmd >/dev/null 2>&1; then
-    cmd overlay list android 2>/dev/null | "$BB" grep -qF -- "android.yaap.certifiedprops.overlay" && return 0
+    _dyr_ipc="$IPC_TMP_DIR/.kbsync_ov.$$"
+    rm -f "$_dyr_ipc"
+    : > "$_dyr_ipc"
+    chmod 600 "$_dyr_ipc" 2>/dev/null || true
+    chcon u:object_r:shell_data_file:s0 "$_dyr_ipc" 2>/dev/null || true
+    cmd overlay list android </dev/null >"$_dyr_ipc" 2>/dev/null || true
+    if "$BB" grep -qF -- "android.yaap.certifiedprops.overlay" "$_dyr_ipc" 2>/dev/null; then
+      rm -f "$_dyr_ipc"
+      return 0
+    fi
+    rm -f "$_dyr_ipc"
   fi
   return 1
 }
@@ -567,22 +579,35 @@ prepare_yaap_keybox_xml() {
 }
 
 # ---- YAAP Settings.Secure.keybox_data helpers ----
+# Always sanitize stdin/stdout/stderr away from /data/adb (adb_data_file) because
+# Android cmd transfers FDs 0/1/2 over Binder to system_server, which SELinux blocks
+# from reading/writing adb_data_file (Failed transaction 2147483646).
 yaap_settings_get() {
+  _ysg_dst="$1"
+  _ysg_ipc="$IPC_TMP_DIR/.kbsync_sget.$$"
+  rm -f "$_ysg_dst" "$_ysg_ipc"
+  : > "$_ysg_ipc"
+  chmod 600 "$_ysg_ipc" 2>/dev/null || true
+  chcon u:object_r:shell_data_file:s0 "$_ysg_ipc" 2>/dev/null || true
+  _ysg_rc=1
   if command -v settings >/dev/null 2>&1; then
-    settings get secure keybox_data 2>/dev/null
+    settings get secure keybox_data </dev/null >"$_ysg_ipc" 2>/dev/null && _ysg_rc=0
   elif command -v cmd >/dev/null 2>&1; then
-    cmd settings get secure keybox_data 2>/dev/null
-  else
-    return 1
+    cmd settings get secure keybox_data </dev/null >"$_ysg_ipc" 2>/dev/null && _ysg_rc=0
   fi
+  if [ "$_ysg_rc" = "0" ]; then
+    cp -f "$_ysg_ipc" "$_ysg_dst"
+  fi
+  rm -f "$_ysg_ipc"
+  return "$_ysg_rc"
 }
 
 yaap_settings_put() {
   _ysp_val="$1"
   if command -v settings >/dev/null 2>&1; then
-    settings put secure keybox_data "$_ysp_val" 2>/dev/null
+    settings put secure keybox_data "$_ysp_val" </dev/null >/dev/null 2>&1
   elif command -v cmd >/dev/null 2>&1; then
-    cmd settings put secure keybox_data "$_ysp_val" 2>/dev/null
+    cmd settings put secure keybox_data "$_ysp_val" </dev/null >/dev/null 2>&1
   else
     return 1
   fi
@@ -591,7 +616,7 @@ yaap_settings_put() {
 read_yaap_keybox() {
   _ryk_raw="$TMP_DIR/yaap_live.xml"
   rm -f "$_ryk_raw"
-  if yaap_settings_get > "$_ryk_raw"; then
+  if yaap_settings_get "$_ryk_raw"; then
     _ryk_head=$("$BB" head -n 1 "$_ryk_raw" 2>/dev/null | "$BB" tr -d '\r\n' || true)
     if [ ! -s "$_ryk_raw" ] || [ "$_ryk_head" = "null" ]; then
       rm -f "$YAAP_KEYBOX_MIRROR"
@@ -635,7 +660,7 @@ write_yaap_keybox() {
   fi
   _wyk_verify="$TMP_DIR/yaap_verify.xml"
   rm -f "$_wyk_verify"
-  if ! yaap_settings_get > "$_wyk_verify" || \
+  if ! yaap_settings_get "$_wyk_verify" || \
      ! "$BB" grep -qF -- '<NumberOfKeyboxes>' "$_wyk_verify" 2>/dev/null || \
      ! "$BB" grep -qF -- '<AndroidAttestation>' "$_wyk_verify" 2>/dev/null; then
     log "ERROR: YAAP Settings.Secure.keybox_data read-back verification failed"

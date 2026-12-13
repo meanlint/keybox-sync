@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.4.3
+- **Fixed YAAP 17 `cmd: Failure calling service settings: Failed transaction (2147483646)` (SELinux `adb_data_file` Binder FD transfer denial)**:
+  - Root cause verified via live device `auditd`: Android's `cmd` transfers `stdin`/`stdout`/`stderr` FDs (and `--file`) via Binder to `system_server`, which SELinux strictly blocks from reading/writing `/data/adb/...` (`u:object_r:adb_data_file:s0`, such as `candidates.txt`, `yaap_live.xml`, `sync.log`, or `yaap_pif.xml`)
+  - Sanitized **all** `settings` and `cmd overlay` invocations across `sync.sh`, `pif_sync.sh`, `uninstall.sh`, `customize.sh`, and `webroot/index.html` with `</dev/null >/dev/null 2>&1` (for mutating calls) and `/data/local/tmp` (`u:object_r:shell_data_file:s0`) staging for output capture and `cmd overlay fabricate --file`
+
 ## v1.4.2
 - **Fixed Pixel `DEVICE_INITIAL_SDK_INT` mapping (`pif_sync.sh`)**:
   - Corrected Pixel 9 series (`tokay`/`caiman`/`komodo`/`comet`) from `35` → **`34`** (Android 14) and Pixel 10a (`stallion`) from `36` → **`35`** to match upstream `osm0sis/PlayIntegrityFork` `autopif4.sh`, and explicitly added Pixel 6 (`oriole`/`raven` → `31`) and Pixel 11 series (`cubs`/`grizzly`/`kodiak`/`yogi` → `37`)

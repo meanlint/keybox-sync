@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.2)
+# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.3)
 # Fetches directly from Google's official developer/flash servers (no 3rd-party relay)
 # Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json),
 # and YAAP Native PIF (CertifiedPropsOverlay + dynamic fabricated RRO with anti-downgrade)
@@ -16,6 +16,8 @@ CONFIG_FILE="$STATE_DIR/config.env"
 PIF_STATE_FILE="$STATE_DIR/pif_state.env"
 YAAP_BUILTIN_CACHE="$STATE_DIR/yaap_builtin_pif.env"
 TMP_DIR="$STATE_DIR/pif_tmp.$$"
+IPC_TMP_DIR="${KEYBOX_SYNC_IPC_TMP_DIR:-/data/local/tmp}"
+[ -d "$IPC_TMP_DIR" ] && [ -w "$IPC_TMP_DIR" ] || IPC_TMP_DIR="$TMP_DIR"
 
 YAAP_OVERLAY_NAME="yaap_pif_dynamic"
 YAAP_OVERLAY_ID="com.android.shell:${YAAP_OVERLAY_NAME}"
@@ -55,7 +57,7 @@ log() {
 
 mkdir -p "$STATE_DIR" "$TMP_DIR"
 chmod 700 "$STATE_DIR" "$TMP_DIR"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'rm -rf "$TMP_DIR"; rm -f "$IPC_TMP_DIR"/.kbsync_pif_*."$$" "$IPC_TMP_DIR"/.kbsync_pif_xml."$$".xml 2>/dev/null || true' EXIT
 
 # ---- Load relevant config keys ----
 if [ -f "$CONFIG_FILE" ]; then
@@ -82,17 +84,31 @@ restart_gms_vending() {
   done
 }
 
+# SELinux-safe cmd output capture: avoids transferring /data/adb (adb_data_file) FDs to system_server
+run_cmd_capture() {
+  command -v cmd >/dev/null 2>&1 || return 1
+  _rcc_ipc="$IPC_TMP_DIR/.kbsync_pif_cmd.$$"
+  rm -f "$_rcc_ipc"
+  : > "$_rcc_ipc"
+  chmod 600 "$_rcc_ipc" 2>/dev/null || true
+  chcon u:object_r:shell_data_file:s0 "$_rcc_ipc" 2>/dev/null || true
+  _rcc_rc=1
+  if cmd "$@" </dev/null >"$_rcc_ipc" 2>/dev/null; then
+    _rcc_rc=0
+  fi
+  [ -s "$_rcc_ipc" ] && cat "$_rcc_ipc"
+  rm -f "$_rcc_ipc"
+  return "$_rcc_rc"
+}
+
 detect_yaap_rom() {
   [ -f "$YAAP_OVERLAY_APK" ] && return 0
-  if command -v cmd >/dev/null 2>&1; then
-    cmd overlay list android 2>/dev/null | "$BB" grep -qF -- "android.yaap.certifiedprops.overlay" && return 0
-  fi
+  run_cmd_capture overlay list android | "$BB" grep -qF -- "android.yaap.certifiedprops.overlay" && return 0
   return 1
 }
 
 is_yaap_overlay_enabled() {
-  command -v cmd >/dev/null 2>&1 || return 1
-  cmd overlay list android 2>/dev/null | "$BB" grep -qE '^\[x\][[:space:]]+com\.android\.shell:yaap_pif_dynamic$'
+  run_cmd_capture overlay list android | "$BB" grep -qE '^\[x\][[:space:]]+com\.android\.shell:yaap_pif_dynamic$'
 }
 
 disable_yaap_overlay() {
@@ -101,7 +117,7 @@ disable_yaap_overlay() {
     _dyo_was_enabled=1
   fi
   if command -v cmd >/dev/null 2>&1; then
-    cmd overlay disable --user 0 "$YAAP_OVERLAY_ID" >/dev/null 2>&1 || true
+    cmd overlay disable --user 0 "$YAAP_OVERLAY_ID" </dev/null >/dev/null 2>&1 || true
   fi
   if [ "$_dyo_was_enabled" = "1" ] || [ "${1:-0}" = "1" ]; then
     restart_gms_vending
@@ -334,21 +350,21 @@ parse_yaap_builtin_pif() {
     # Cross-check / fallback via cmd overlay lookup when dynamic overlay is disabled
     if ! is_yaap_overlay_enabled && command -v cmd >/dev/null 2>&1; then
       if [ -z "$BUILTIN_FP" ]; then
-        _pyb_lfp=$(cmd overlay lookup android android:string/cert_fp 2>/dev/null | "$BB" tr -d '\r' | "$BB" grep -oE '[a-z0-9_]+/[a-z0-9_]+/[a-z0-9_]+:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+:user/release-keys' | "$BB" head -n 1 || true)
+        _pyb_lfp=$(run_cmd_capture overlay lookup android android:string/cert_fp | "$BB" tr -d '\r' | "$BB" grep -oE '[a-z0-9_]+/[a-z0-9_]+/[a-z0-9_]+:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[0-9]+:user/release-keys' | "$BB" head -n 1 || true)
         [ -n "$_pyb_lfp" ] && BUILTIN_FP="$_pyb_lfp"
       fi
       if [ -z "$BUILTIN_SPL" ]; then
-        _pyb_lspl=$(cmd overlay lookup android android:string/cert_spl 2>/dev/null | "$BB" tr -d '\r' | "$BB" grep -oE '20[2-9][0-9]-[01][0-9]-[0-3][0-9]' | "$BB" head -n 1 || true)
+        _pyb_lspl=$(run_cmd_capture overlay lookup android android:string/cert_spl | "$BB" tr -d '\r' | "$BB" grep -oE '20[2-9][0-9]-[01][0-9]-[0-3][0-9]' | "$BB" head -n 1 || true)
         [ -n "$_pyb_lspl" ] && BUILTIN_SPL="$_pyb_lspl"
       fi
       if [ -z "$BUILTIN_MODEL" ]; then
-        _pyb_lmod=$(cmd overlay lookup android android:string/cert_model 2>/dev/null | "$BB" tr -d '\r\n' || true)
+        _pyb_lmod=$(run_cmd_capture overlay lookup android android:string/cert_model | "$BB" tr -d '\r\n' || true)
         case "$_pyb_lmod" in
           ""|*"Error"*|*"not found"*|*"string/"*) ;;
           *) BUILTIN_MODEL="$_pyb_lmod" ;;
         esac
       fi
-      _pyb_lsdk=$(cmd overlay lookup android android:string/cert_sdk 2>/dev/null | "$BB" tr -d '\r\n' || true)
+      _pyb_lsdk=$(run_cmd_capture overlay lookup android android:string/cert_sdk | "$BB" tr -d '\r\n' || true)
       case "$_pyb_lsdk" in
         ""|*[!0-9]*) ;;
         *) BUILTIN_SDK="$_pyb_lsdk" ;;
@@ -530,7 +546,8 @@ apply_yaap_overlay() {
     return 1
   fi
 
-  _ayo_xml="$TMP_DIR/yaap_pif.xml"
+  # Place XML in /data/local/tmp (shell_data_file) so system_server SELinux can read it cleanly
+  _ayo_xml="$IPC_TMP_DIR/.kbsync_pif_xml.$$.xml"
   _ayo_e_dev=$(xml_escape "$_ayo_dev")
   _ayo_e_fp=$(xml_escape "$_ayo_fp")
   _ayo_e_mod=$(xml_escape "$_ayo_mod")
@@ -548,19 +565,23 @@ apply_yaap_overlay() {
     <item target="string/cert_sdk" value="$_ayo_e_sdk" />
 </overlay>
 EOF
+  chmod 644 "$_ayo_xml" 2>/dev/null || true
+  chcon u:object_r:shell_data_file:s0 "$_ayo_xml" 2>/dev/null || true
 
-  if ! cmd overlay fabricate --target android --name "$YAAP_OVERLAY_NAME" --file "$_ayo_xml" >/dev/null 2>&1; then
+  if ! cmd overlay fabricate --target android --name "$YAAP_OVERLAY_NAME" --file "$_ayo_xml" </dev/null >/dev/null 2>&1; then
+    rm -f "$_ayo_xml"
     log "ERROR: cmd overlay fabricate failed"
     return 1
   fi
-  if ! cmd overlay enable --user 0 "$YAAP_OVERLAY_ID" >/dev/null 2>&1; then
+  rm -f "$_ayo_xml"
+  if ! cmd overlay enable --user 0 "$YAAP_OVERLAY_ID" </dev/null >/dev/null 2>&1; then
     log "ERROR: cmd overlay enable failed for $YAAP_OVERLAY_ID"
     return 1
   fi
-  cmd overlay set-priority --user 0 "$YAAP_OVERLAY_ID" highest >/dev/null 2>&1 || true
+  cmd overlay set-priority --user 0 "$YAAP_OVERLAY_ID" highest </dev/null >/dev/null 2>&1 || true
 
   # Verify overlay took effect in Android resource lookup
-  _ayo_active_fp=$(cmd overlay lookup android android:string/cert_fp 2>/dev/null | "$BB" tr -d '\r' || true)
+  _ayo_active_fp=$(run_cmd_capture overlay lookup android android:string/cert_fp | "$BB" tr -d '\r' || true)
   case "$_ayo_active_fp" in
     *"$_ayo_fp"*) ;;
     *)

@@ -9,7 +9,7 @@ fi
 
 # Disable YAAP dynamic PIF overlay (restores ROM built-in CertifiedPropsOverlay immediately)
 if command -v cmd >/dev/null 2>&1; then
-  cmd overlay disable --user 0 com.android.shell:yaap_pif_dynamic 2>/dev/null || true
+  cmd overlay disable --user 0 com.android.shell:yaap_pif_dynamic </dev/null >/dev/null 2>&1 || true
 fi
 
 # Remove only KeyboxSync's own state; preserve user's keybox.xml and Settings.Secure.keybox_data
