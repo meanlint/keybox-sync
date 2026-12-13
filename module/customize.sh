@@ -6,7 +6,7 @@ CONFIG_FILE="$STATE_DIR/config.env"
 
 ui_print " "
 ui_print "======================================"
-ui_print " KeyboxSync v1.4.5 - Auto Keybox+PIF  "
+ui_print " KeyboxSync v1.4.6 - Auto Keybox+PIF  "
 ui_print "======================================"
 ui_print " "
 
@@ -86,7 +86,8 @@ if ([ -d /data/adb/modules/teesim ] && [ ! -f /data/adb/modules/teesim/disable ]
   ui_print "- Detected active engine: TEESimulator (/data/adb/teesim/keybox.xml)"
 elif [ -d /data/adb/modules/tricky_store ] && [ ! -f /data/adb/modules/tricky_store/disable ]; then
   ui_print "- Detected active engine: TrickyStore / TEESimulator-RS (/data/adb/tricky_store/keybox.xml)"
-elif [ -f /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk ] || \
+elif [ -f /system_ext/overlay/CertifiedPropsOverlay.apk ] || \
+     [ -f /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk ] || \
      (command -v cmd >/dev/null 2>&1 && cmd overlay list android </dev/null 2>/dev/null | grep -q "android.yaap.certifiedprops.overlay"); then
   ui_print "- Detected active engine: YAAP Native (Settings.Secure keybox + Dynamic RRO PIF)"
 else

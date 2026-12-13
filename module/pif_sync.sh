@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.5)
+# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.6)
 # Fetches directly from Google's official developer/flash servers (no 3rd-party relay)
 # Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json),
 # and YAAP Native PIF (CertifiedPropsOverlay + dynamic fabricated RRO with anti-downgrade)
@@ -11,9 +11,10 @@ MODDIR=${0%/*}
 STATE_DIR="${KEYBOX_SYNC_STATE_DIR:-/data/adb/keybox_sync}"
 MODULES_DIR="${KEYBOX_SYNC_MODULES_DIR:-/data/adb/modules}"
 PIF_JSON_FALLBACK="${KEYBOX_SYNC_PIF_JSON:-/data/adb/pif.json}"
-YAAP_OVERLAY_APK="${KEYBOX_SYNC_YAAP_APK:-/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk}"
+YAAP_OVERLAY_APK="${KEYBOX_SYNC_YAAP_APK:-}"
 CONFIG_FILE="$STATE_DIR/config.env"
 PIF_STATE_FILE="$STATE_DIR/pif_state.env"
+PIF_RETRY_MARKER="$STATE_DIR/.pif_retry_pending"
 YAAP_BUILTIN_CACHE="$STATE_DIR/yaap_builtin_pif.env"
 TMP_DIR="$STATE_DIR/pif_tmp.$$"
 IPC_TMP_DIR="${KEYBOX_SYNC_IPC_TMP_DIR:-/data/local/tmp}"
@@ -79,8 +80,18 @@ if [ -f "$CONFIG_FILE" ]; then
 fi
 
 # ---- Common Helpers ----
+pif_done() {
+  rm -f "$PIF_RETRY_MARKER" 2>/dev/null || true
+  exit 0
+}
+
+pif_net_fail() {
+  : > "$PIF_RETRY_MARKER" 2>/dev/null || true
+  exit 1
+}
+
 restart_gms_vending() {
-  for _rgv_proc in com.google.android.gms.unstable com.android.vending; do
+  for _rgv_proc in com.google.android.gms.unstable com.android.vending com.android.vending:background com.android.vending:quick_launch; do
     _rgv_pids=$(pidof "$_rgv_proc" 2>/dev/null || true)
     [ -n "$_rgv_pids" ] && kill -9 $_rgv_pids 2>/dev/null || true
   done
@@ -103,8 +114,33 @@ run_cmd_capture() {
   return "$_rcc_rc"
 }
 
+resolve_yaap_overlay_apk() {
+  if [ -n "${KEYBOX_SYNC_YAAP_APK:-}" ]; then
+    YAAP_OVERLAY_APK="$KEYBOX_SYNC_YAAP_APK"
+    return 0
+  fi
+  for _rya_p in \
+    /system_ext/overlay/CertifiedPropsOverlay.apk \
+    /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk \
+    /product/overlay/CertifiedPropsOverlay.apk \
+    /product/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk; do
+    if [ -f "$_rya_p" ]; then
+      YAAP_OVERLAY_APK="$_rya_p"
+      return 0
+    fi
+  done
+  _rya_pm=$(run_cmd_capture package path android.yaap.certifiedprops.overlay | "$BB" sed -n 's/^package://p' | "$BB" tr -d '\r' | "$BB" head -n 1 || true)
+  if [ -n "$_rya_pm" ] && [ -f "$_rya_pm" ]; then
+    YAAP_OVERLAY_APK="$_rya_pm"
+    return 0
+  fi
+  YAAP_OVERLAY_APK="/system_ext/overlay/CertifiedPropsOverlay.apk"
+}
+
+resolve_yaap_overlay_apk
+
 detect_yaap_rom() {
-  [ -f "$YAAP_OVERLAY_APK" ] && return 0
+  [ -n "$YAAP_OVERLAY_APK" ] && [ -f "$YAAP_OVERLAY_APK" ] && return 0
   run_cmd_capture overlay list android | "$BB" grep -qF -- "android.yaap.certifiedprops.overlay" && return 0
   return 1
 }
@@ -602,13 +638,13 @@ EOF
 if [ "$RESTORE_BUILTIN" = "1" ]; then
   if [ "$PIF_BACKEND_TYPE" != "yaap" ] && ! detect_yaap_rom; then
     log "Not running on YAAP native PIF backend; nothing to restore."
-    exit 0
+    pif_done
   fi
   disable_yaap_overlay 1
   parse_yaap_builtin_pif
   save_pif_state_yaap_builtin
   log "Restored YAAP built-in fingerprint ($BUILTIN_MODEL / $BUILTIN_ID, SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d)."
-  exit 0
+  pif_done
 fi
 
 # ---- Handle AUTO_SYNC_PIF=0 ----
@@ -619,7 +655,7 @@ if [ "$FORCE" = "0" ] && [ "$AUTO_SYNC_PIF" != "1" ]; then
     save_pif_state_yaap_builtin
     log "AUTO_SYNC_PIF=0: disabled YAAP dynamic overlay and restored ROM built-in fingerprint."
   fi
-  exit 0
+  pif_done
 fi
 
 if [ -z "$PIF_BACKEND_TYPE" ]; then
@@ -627,7 +663,7 @@ if [ -z "$PIF_BACKEND_TYPE" ]; then
     log "WARN: No active PlayIntegrityFork / PlayIntegrityFix module or YAAP native PIF detected"
     exit 1
   fi
-  exit 0
+  pif_done
 fi
 
 # ---- Pre-fetch checks by backend ----
@@ -672,7 +708,7 @@ if [ "$PIF_BACKEND_TYPE" = "module" ]; then
       if [ -n "$CUR_MOD_EXP" ] && [ "$CUR_MOD_EXP" \> "$MARGIN_YMD" ]; then
         save_pif_state_module "${CUR_MOD_MODEL:-Pixel}" "${CUR_MOD_ID:-unknown}" "${CUR_MOD_PATCH:-unknown}" "${CUR_MOD_REL:-unknown}" "$CUR_MOD_EXP" "$PIF_FORMAT" "$PIF_TARGET" "${CUR_MOD_FP:-}"
         log "Current PIF fingerprint still fresh (${CUR_MOD_MODEL:-Pixel} ${CUR_MOD_ID:-}, exp $CUR_MOD_EXP > margin $MARGIN_YMD); skipping."
-        exit 0
+        pif_done
       fi
       log "PIF fingerprint needs refresh (exp=${CUR_MOD_EXP:-unknown}, margin=$MARGIN_YMD)"
     fi
@@ -729,17 +765,17 @@ else
            [ "$CACHE_REM_DAYS" -gt "$PIF_EXPIRY_MARGIN_DAYS" ]; then
           save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "${CACHE_ID:-unknown}" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "$CACHE_EXP"
           log "YAAP dynamic overlay (SPL=$CACHE_SPL, rem=${CACHE_REM_DAYS}d) is newer than built-in (SPL=$BUILTIN_SPL) and healthy; keeping overlay."
-          exit 0
+          pif_done
         else
           disable_yaap_overlay 0
           save_pif_state_yaap_builtin
           log "YAAP built-in fingerprint (SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d) is fresh (>= dynamic cache), disabled dynamic override and skipped fetch."
-          exit 0
+          pif_done
         fi
       else
         save_pif_state_yaap_builtin
         log "YAAP built-in fingerprint ($BUILTIN_MODEL, SPL=$BUILTIN_SPL, rem=${BUILTIN_REM_DAYS}d > margin ${PIF_EXPIRY_MARGIN_DAYS}d) is fresh; using built-in (0 network requests)."
-        exit 0
+        pif_done
       fi
     else
       # Stage 2: Built-in is expiring/expired; check if cached dynamic overlay is fresh and newer
@@ -750,13 +786,13 @@ else
           if [ "$OVERLAY_ACTIVE" = "1" ]; then
             save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "${CACHE_ID:-unknown}" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "$CACHE_EXP"
             log "Cached YAAP dynamic overlay (SPL=$CACHE_SPL, exp=$CACHE_EXP) is fresh and newer than built-in ($BUILTIN_SPL); skipping fetch."
-            exit 0
+            pif_done
           elif [ -n "$CACHE_DEV" ]; then
             log "YAAP dynamic overlay was disabled (e.g. after reboot); restoring cached overlay offline..."
             if apply_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "$CACHE_SPL" "${CACHE_SDK:-32}"; then
               save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "${CACHE_ID:-unknown}" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "$CACHE_EXP"
               log "SUCCESS: Restored cached YAAP dynamic overlay offline ($CACHE_MOD / $CACHE_ID, SPL=$CACHE_SPL)."
-              exit 0
+              pif_done
             fi
           fi
         fi
@@ -808,14 +844,14 @@ fi
 
 # ---- Step 2: Fetch Google Android Flash Tool API key ----
 if ! fetch_url "https://flash.android.com/" "$TMP_DIR/flash.html"; then
-  log "ERROR: Failed to reach flash.android.com"
-  exit 1
+  log "ERROR: Failed to reach flash.android.com (will retry when network/proxy is ready)"
+  pif_net_fail
 fi
 
 API_KEY=$("$BB" grep -o '<body data-client-config=.*' "$TMP_DIR/flash.html" | "$BB" cut -d';' -f2 | "$BB" cut -d'&' -f1 || true)
 if [ -z "$API_KEY" ]; then
   log "ERROR: Failed to extract Android Flash Tool API key"
-  exit 1
+  pif_net_fail
 fi
 
 # ---- Step 3: Pick a device and fetch latest active Canary build ----
@@ -898,7 +934,7 @@ done
 
 if [ -z "$ID" ] || [ -z "$INCREMENTAL" ]; then
   log "ERROR: Could not extract latest Pixel Canary build from Google Flash Station"
-  exit 1
+  pif_net_fail
 fi
 
 # ---- Step 4: Determine release date & estimated expiry (+42 days) ----
@@ -946,12 +982,12 @@ if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
     disable_yaap_overlay 0
     save_pif_state_yaap_builtin
     log "Google Canary matches YAAP built-in ($BUILTIN_ID, SPL=$BUILTIN_SPL); keeping built-in without redundant overlay."
-    exit 0
+    pif_done
   elif [ "$_cmp_rc" != "0" ]; then
     disable_yaap_overlay 0
     save_pif_state_yaap_builtin
     log "Anti-downgrade: Google Canary SPL ($SECURITY_PATCH, ID=$ID) is not newer than YAAP built-in ($BUILTIN_SPL, ID=$BUILTIN_ID); keeping built-in."
-    exit 0
+    pif_done
   fi
 
   # Skip redundant re-fabricate + GMS kill if upstream Canary has not advanced past active overlay
@@ -959,7 +995,7 @@ if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
     if ! is_pif_strictly_newer "$SECURITY_PATCH" "$ID" "${CACHE_SPL:-0000-00-00}" "$CACHE_ID"; then
       save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "$CACHE_ID" "$CACHE_SPL" "${CACHE_SDK:-$DEVICE_INITIAL_SDK_INT}" "${CACHE_REL:-unknown}" "${CACHE_EXP:-$CANARY_EXP_DATE}"
       log "Upstream Google Canary ($ID, SPL=$SECURITY_PATCH) is not newer than active YAAP overlay ($CACHE_MOD / $CACHE_ID, SPL=$CACHE_SPL); skipping reapply."
-      exit 0
+      pif_done
     fi
   fi
 
@@ -970,7 +1006,7 @@ if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
   fi
   save_pif_state_yaap_overlay "$DEVICE" "$FINGERPRINT" "$MODEL" "$ID" "$SECURITY_PATCH" "$_yaap_sdk" "$CANARY_REL_DATE" "$CANARY_EXP_DATE"
   log "SUCCESS: Applied YAAP dynamic RRO overlay ($MODEL / $ID, SPL=$SECURITY_PATCH > built-in $BUILTIN_SPL, sdk=$_yaap_sdk, exp=$CANARY_EXP_DATE)"
-  exit 0
+  pif_done
 fi
 
 # ---- Step 7B: PlayIntegrityFork / PlayIntegrityFix module backend ----
@@ -979,7 +1015,7 @@ if [ "$FORCE" = "0" ] && [ "$CUR_MOD_SDK_BAD" = "0" ] && [ -n "$CUR_MOD_ID" ]; t
   if ! is_pif_strictly_newer "$SECURITY_PATCH" "$ID" "${CUR_MOD_PATCH:-0000-00-00}" "$CUR_MOD_ID"; then
     save_pif_state_module "${CUR_MOD_MODEL:-Pixel}" "$CUR_MOD_ID" "${CUR_MOD_PATCH:-$SECURITY_PATCH}" "${CUR_MOD_REL:-$CANARY_REL_DATE}" "${CUR_MOD_EXP:-$CANARY_EXP_DATE}" "$PIF_FORMAT" "$PIF_TARGET" "${CUR_MOD_FP:-}"
     log "Upstream Google Canary ($ID, patch=$SECURITY_PATCH) is not newer than current local PIF (${CUR_MOD_MODEL:-Pixel} / $CUR_MOD_ID, patch=${CUR_MOD_PATCH:-unknown}); skipping rewrite."
-    exit 0
+    pif_done
   fi
 fi
 read_adv() {
@@ -1071,10 +1107,10 @@ else
 EOF
 fi
 
-chmod 600 "${PIF_TARGET}.tmp"
+chmod 644 "${PIF_TARGET}.tmp"
 mv -f "${PIF_TARGET}.tmp" "$PIF_TARGET"
 save_pif_state_module "$MODEL" "$ID" "$SECURITY_PATCH" "$CANARY_REL_DATE" "$CANARY_EXP_DATE" "$PIF_FORMAT" "$PIF_TARGET" "$FINGERPRINT"
 
 restart_gms_vending
 log "SUCCESS: Updated $PIF_TARGET ($MODEL / $ID, exp $CANARY_EXP_DATE, preserved spoofProvider=$spoofProvider spoofVendingFinger=$spoofVendingFinger)"
-exit 0
+pif_done

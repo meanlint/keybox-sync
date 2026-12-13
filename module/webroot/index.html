@@ -256,7 +256,7 @@
 <body>
   <div class="header">
     <div class="title">KeyboxSync</div>
-    <span class="badge" id="verBadge">v1.4.5</span>
+    <span class="badge" id="verBadge">v1.4.6</span>
   </div>
 
   <div class="card">
@@ -477,7 +477,7 @@ async function loadAll() {
       : > "$_ov_tmp" 2>/dev/null && chcon u:object_r:shell_data_file:s0 "$_ov_tmp" 2>/dev/null || true
       command -v cmd >/dev/null 2>&1 && cmd overlay list android </dev/null >"$_ov_tmp" 2>/dev/null || true
       _is_yaap=0
-      if [ -f /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk ] || grep -q "android.yaap.certifiedprops.overlay" "$_ov_tmp" 2>/dev/null; then _is_yaap=1; fi
+      if [ -f /system_ext/overlay/CertifiedPropsOverlay.apk ] || [ -f /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk ] || grep -q "android.yaap.certifiedprops.overlay" "$_ov_tmp" 2>/dev/null; then _is_yaap=1; fi
       _yaap_ov=0
       if grep -qE '^\\[x\\][[:space:]]+com\\.android\\.shell:yaap_pif_dynamic$' "$_ov_tmp" 2>/dev/null; then _yaap_ov=1; fi
       rm -f "$_ov_tmp" 2>/dev/null || true

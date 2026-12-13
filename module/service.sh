@@ -40,7 +40,7 @@ read_num_cfg() {
   done
   sleep 10
 
-  # Initial full boot sync (with retries for network readiness)
+  # Initial full boot sync (with retries for delayed network/proxy startup)
   _try=0
   _boot_ok=0
   while [ "$_try" -lt 6 ]; do
@@ -57,13 +57,28 @@ read_num_cfg() {
     sh "$MODDIR/pif_sync.sh" --boot >> "$LOG_FILE" 2>&1 || true
   fi
 
-  _last_catalog=$(date -u +%s 2>/dev/null || echo 0)
-  _last_crl="$_last_catalog"
+  # If Keybox boot sync succeeded but Google PIF failed because proxy/VPN starts later after boot,
+  # run lightweight PIF-only progressive retries (~2 min window) before entering main loop
+  if [ "$_boot_ok" = "1" ] && [ -f "$STATE_DIR/.pif_retry_pending" ] && [ -x "$MODDIR/pif_sync.sh" ]; then
+    for _pwait in 15 25 35 45; do
+      [ -f "$STATE_DIR/.pif_retry_pending" ] || break
+      sleep "$_pwait"
+      sh "$MODDIR/pif_sync.sh" --boot >> "$LOG_FILE" 2>&1 || true
+    done
+  fi
+
+  _now_boot=$(date -u +%s 2>/dev/null || echo 0)
+  _last_catalog="$_now_boot"
+  _last_crl="$_now_boot"
+  _boot_catchup_left=0
+  _pif_catchup_left=0
+  [ "$_boot_ok" = "0" ] && _boot_catchup_left=6
+  [ -f "$STATE_DIR/.pif_retry_pending" ] && _pif_catchup_left=6
 
   # Wake-safe 5-minute step + wall-clock watcher:
   # - sleep 300 uses CLOCK_MONOTONIC -> pauses in Deep Sleep (0 overnight wakeups).
   # - Once screen is on, wakes within <=5 minutes and checks wall-clock elapsed time
-  #   so overnight gaps trigger an immediate catch-up check!
+  #   so overnight gaps or delayed VPN/proxy startup trigger an immediate catch-up check!
   while true; do
     sleep 300
 
@@ -71,10 +86,32 @@ read_num_cfg() {
     _cat_int=$(read_num_cfg CATALOG_CHECK_INTERVAL 21600 1800)
     _now=$(date -u +%s 2>/dev/null || echo 0)
 
-    if [ $((_now - _last_catalog)) -ge "$_cat_int" ]; then
+    if [ "$_boot_catchup_left" -gt 0 ]; then
+      _boot_catchup_left=$((_boot_catchup_left - 1))
+      if sh "$MODDIR/sync.sh" --daemon >> "$LOG_FILE" 2>&1; then
+        _boot_catchup_left=0
+        _last_catalog="$_now"
+        _last_crl="$_now"
+        if [ -f "$STATE_DIR/.pif_retry_pending" ]; then
+          _pif_catchup_left=6
+        else
+          _pif_catchup_left=0
+        fi
+      fi
+    elif [ "$_pif_catchup_left" -gt 0 ] && [ -f "$STATE_DIR/.pif_retry_pending" ] && [ -x "$MODDIR/pif_sync.sh" ]; then
+      _pif_catchup_left=$((_pif_catchup_left - 1))
+      if sh "$MODDIR/pif_sync.sh" --daemon >> "$LOG_FILE" 2>&1; then
+        _pif_catchup_left=0
+      fi
+    elif [ $((_now - _last_catalog)) -ge "$_cat_int" ]; then
       if sh "$MODDIR/sync.sh" --daemon >> "$LOG_FILE" 2>&1; then
         _last_catalog="$_now"
         _last_crl="$_now"
+        if [ -f "$STATE_DIR/.pif_retry_pending" ]; then
+          _pif_catchup_left=6
+        else
+          _pif_catchup_left=0
+        fi
       fi
     elif [ $((_now - _last_crl)) -ge "$_crl_int" ]; then
       if sh "$MODDIR/sync.sh" --daemon --crl-only >> "$LOG_FILE" 2>&1; then

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.5)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.6)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -10,7 +10,7 @@ STATE_DIR="${KEYBOX_SYNC_STATE_DIR:-/data/adb/keybox_sync}"
 MODULES_DIR="${KEYBOX_SYNC_MODULES_DIR:-/data/adb/modules}"
 TEESIM_DIR="${KEYBOX_SYNC_TEESIM_DIR:-/data/adb/teesim}"
 TRICKY_DIR="${KEYBOX_SYNC_TRICKY_DIR:-/data/adb/tricky_store}"
-YAAP_OVERLAY_APK="${KEYBOX_SYNC_YAAP_APK:-/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk}"
+YAAP_OVERLAY_APK="${KEYBOX_SYNC_YAAP_APK:-}"
 CONFIG_FILE="$STATE_DIR/config.env"
 UPSTREAM_CACHE="$STATE_DIR/upstream.env"
 STATE_FILE="$STATE_DIR/state.env"
@@ -271,8 +271,27 @@ has_active_tricky_store() {
   [ -d "$MODULES_DIR/tricky_store" ] && [ ! -f "$MODULES_DIR/tricky_store/disable" ]
 }
 
+resolve_yaap_overlay_apk() {
+  if [ -n "${KEYBOX_SYNC_YAAP_APK:-}" ]; then
+    YAAP_OVERLAY_APK="$KEYBOX_SYNC_YAAP_APK"
+    return 0
+  fi
+  for _rya_p in \
+    /system_ext/overlay/CertifiedPropsOverlay.apk \
+    /system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk \
+    /product/overlay/CertifiedPropsOverlay.apk \
+    /product/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk; do
+    if [ -f "$_rya_p" ]; then
+      YAAP_OVERLAY_APK="$_rya_p"
+      return 0
+    fi
+  done
+  YAAP_OVERLAY_APK="/system_ext/overlay/CertifiedPropsOverlay.apk"
+}
+
 detect_yaap_rom() {
-  [ -f "$YAAP_OVERLAY_APK" ] && return 0
+  resolve_yaap_overlay_apk
+  [ -n "$YAAP_OVERLAY_APK" ] && [ -f "$YAAP_OVERLAY_APK" ] && return 0
   if command -v cmd >/dev/null 2>&1; then
     _dyr_ipc="$IPC_TMP_DIR/.kbsync_ov.$$"
     rm -f "$_dyr_ipc"
@@ -331,7 +350,7 @@ resolve_engine_and_targets() {
 }
 
 restart_gms_vending() {
-  for _rgv_proc in com.google.android.gms.unstable com.android.vending; do
+  for _rgv_proc in com.google.android.gms.unstable com.android.vending com.android.vending:background com.android.vending:quick_launch; do
     _rgv_pids=$(pidof "$_rgv_proc" 2>/dev/null || true)
     [ -n "$_rgv_pids" ] && kill -9 $_rgv_pids 2>/dev/null || true
   done

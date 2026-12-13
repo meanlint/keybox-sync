@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.4.6
+- **Smart Boot / Delayed-Proxy PIF Retry (`service.sh`, `pif_sync.sh`)**:
+  - Previously, if Keybox boot sync succeeded before a VPN/proxy finished starting, `sync.sh` swallowed the `pif_sync.sh` failure (`flash.android.com` unreachable) and `service.sh` waited a full 6 hours before retrying PIF
+  - `pif_sync.sh` now records `.pif_retry_pending` on network failure and clears it immediately on success/skip; `service.sh` automatically runs lightweight PIF-only progressive retries (`15s / 25s / 35s / 45s`) right after boot plus up to 6 wake-safe 5-minute catch-up retries (~30 min window, zero Deep Sleep wakeups) for both failed boot sync and pending PIF sync
+- **YAAP 17 `CertifiedPropsOverlay.apk` Path Resolution (`pif_sync.sh`, `sync.sh`, `customize.sh`, `webroot/index.html`)**:
+  - Detects both single-level `/system_ext/overlay/CertifiedPropsOverlay.apk` (YAAP 17) and nested `/system_ext/overlay/CertifiedPropsOverlay/CertifiedPropsOverlay.apk` (with SELinux-safe `cmd package path` fallback) so OTA built-in SHA-256 change detection always works even when a dynamic RRO is active
+- **Cleaner GMS/Play Store Restart & PIF Permissions (`sync.sh`, `pif_sync.sh`)**:
+  - `restart_gms_vending()` now also restarts `com.android.vending:background` and `com.android.vending:quick_launch`
+  - Uses `chmod 644` for `custom.pif.prop` / `pif.json` to match `PlayIntegrityFork` defaults
+
 ## v1.4.5
 - **Fixed YAAP Dynamic RRO `cert_sdk` mismatch (`pif_sync.sh`)**:
   - Previously wrote YAAP's legacy built-in `cert_sdk=32` into `com.android.shell:yaap_pif_dynamic`, which conflicts with Android 13+ Pixel fingerprints (e.g. `akita` Pixel 8a requires `34`, `blazer` Pixel 10 Pro requires `36`) when `PixelPropsUtils` injects `DEVICE_INITIAL_SDK_INT` into `com.android.vending` and `com.google.android.gms.unstable`
