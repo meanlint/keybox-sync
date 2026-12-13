@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.2
+- **Fixed Pixel `DEVICE_INITIAL_SDK_INT` mapping (`pif_sync.sh`)**:
+  - Corrected Pixel 9 series (`tokay`/`caiman`/`komodo`/`comet`) from `35` → **`34`** (Android 14) and Pixel 10a (`stallion`) from `36` → **`35`** to match upstream `osm0sis/PlayIntegrityFork` `autopif4.sh`, and explicitly added Pixel 6 (`oriole`/`raven` → `31`) and Pixel 11 series (`cubs`/`grizzly`/`kodiak`/`yogi` → `37`)
+  - Added automatic self-healing when an existing `custom.pif.prop` / `pif.json` has a mismatched `DEVICE_INITIAL_SDK_INT`
+- **Fixed redundant PIF rewrites & GMS kills (`pif_sync.sh`)**:
+  - Added upstream Build ID + security patch deduplication for both module (`prop`/`json`) and YAAP overlay backends: when within `PIF_EXPIRY_MARGIN_DAYS` and Google has not yet published a newer Canary build than the currently installed one, skips rewriting the file/overlay and avoids needlessly restarting `gms.unstable` / `vending`
+
 ## v1.4.1
 - **Critical YAAP Native Keybox Fixes (verified against live Specter RKP + YAAP 17 `KeyProviderManager.java`)**:
   - **ECDSA-only RKP Keybox Adaptation**: public RKP keyboxes (`TAKR #54..#62`) only carry ECDSA keys, whereas YAAP's `KeyProviderManager.hasKeybox()` requires both `EC` and `RSA` entries. `sync.sh` now automatically appends a valid self-signed RSA-2048 software fallback `<Key algorithm="rsa">` block when adapting ECDSA-only RKP keyboxes for YAAP

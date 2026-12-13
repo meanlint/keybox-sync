@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.1)
+# KeyboxSync - Standalone Official Google Pixel Canary PIF Fingerprint Syncer (v1.4.2)
 # Fetches directly from Google's official developer/flash servers (no 3rd-party relay)
 # Supports PlayIntegrityFork (custom.pif.prop), PlayIntegrityFix/Inject (pif.json),
 # and YAAP Native PIF (CertifiedPropsOverlay + dynamic fabricated RRO with anti-downgrade)
@@ -165,6 +165,43 @@ xml_escape() {
     -e 's/</\&lt;/g' \
     -e 's/>/\&gt;/g' \
     -e "s/'/\\&apos;/g"
+}
+
+# Map Pixel codename -> DEVICE_INITIAL_SDK_INT (aligned with osm0sis/PlayIntegrityFork autopif4.sh)
+get_pixel_initial_sdk() {
+  case "$1" in
+    oriole|raven) echo 31 ;;
+    bluejay) echo 32 ;;
+    panther|cheetah|lynx|tangorpro|felix) echo 33 ;;
+    shiba|husky|akita|tokay|caiman|komodo|comet) echo 34 ;;
+    tegu|stallion) echo 35 ;;
+    frankel|blazer|mustang|rango) echo 36 ;;
+    cubs|grizzly|kodiak|yogi) echo 37 ;;
+    *) echo 37 ;;
+  esac
+}
+
+# Returns 0 if candidate (spl, id) is strictly newer than baseline (spl, id), else 1
+is_pif_strictly_newer() {
+  _ipn_new_spl="$1" _ipn_new_id="$2" _ipn_old_spl="$3" _ipn_old_id="$4"
+  _ipn_ni=$(ymd_to_int "$_ipn_new_spl")
+  _ipn_oi=$(ymd_to_int "$_ipn_old_spl")
+  if [ "$_ipn_ni" -gt "$_ipn_oi" ]; then
+    return 0
+  fi
+  if [ "$_ipn_ni" -lt "$_ipn_oi" ]; then
+    return 1
+  fi
+  if [ -n "$_ipn_old_id" ] && [ "$_ipn_new_id" = "$_ipn_old_id" ]; then
+    return 1
+  fi
+  _ipn_ny=$(extract_id_ymd "$_ipn_new_id")
+  _ipn_oy=$(extract_id_ymd "$_ipn_old_id")
+  if [ -n "$_ipn_ny" ] && [ -n "$_ipn_oy" ]; then
+    [ "$(ymd_to_int "$_ipn_ny")" -gt "$(ymd_to_int "$_ipn_oy")" ] && return 0
+    return 1
+  fi
+  return 1
 }
 
 # ---- Detect PIF backend (module vs YAAP native) ----
@@ -569,34 +606,50 @@ fi
 
 # ---- Pre-fetch checks by backend ----
 MARGIN_YMD=$(date_to_ymd $((PIF_EXPIRY_MARGIN_DAYS * 24)))
+CUR_MOD_EXP="" ; CUR_MOD_MODEL="" ; CUR_MOD_ID="" ; CUR_MOD_PATCH="" ; CUR_MOD_REL="" ; CUR_MOD_FP="" ; CUR_MOD_DEV="" ; CUR_MOD_SDK=""
+CUR_MOD_SDK_BAD=0
 
 if [ "$PIF_BACKEND_TYPE" = "module" ]; then
-  if [ "$FORCE" = "0" ] && [ -s "$PIF_TARGET" ]; then
-    _cur_exp="" ; _cur_model="" ; _cur_id="" ; _cur_patch="" ; _cur_rel="" ; _cur_fp=""
+  if [ -s "$PIF_TARGET" ]; then
     if [ "$PIF_FORMAT" = "prop" ]; then
-      _cur_exp=$("$BB" sed -n 's/^#[[:space:]]*Estimated Expiry:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_rel=$("$BB" sed -n 's/^#[[:space:]]*Canary Released:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_model=$("$BB" sed -n 's/^MODEL=//p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_id=$("$BB" sed -n 's/^ID=//p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_patch=$("$BB" sed -n 's/^SECURITY_PATCH=//p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_fp=$("$BB" sed -n 's/^FINGERPRINT=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_EXP=$("$BB" sed -n 's/^#[[:space:]]*Estimated Expiry:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_REL=$("$BB" sed -n 's/^#[[:space:]]*Canary Released:[[:space:]]*\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_MODEL=$("$BB" sed -n 's/^MODEL=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_ID=$("$BB" sed -n 's/^ID=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_PATCH=$("$BB" sed -n 's/^SECURITY_PATCH=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_FP=$("$BB" sed -n 's/^FINGERPRINT=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_DEV=$("$BB" sed -n 's/^DEVICE=//p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_SDK=$("$BB" sed -n 's/^DEVICE_INITIAL_SDK_INT=//p' "$PIF_TARGET" | "$BB" head -n 1)
     else
-      _cur_model=$("$BB" sed -n 's/.*"MODEL"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_id=$("$BB" sed -n 's/.*"ID"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_patch=$("$BB" sed -n 's/.*"SECURITY_PATCH"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
-      _cur_fp=$("$BB" sed -n 's/.*"FINGERPRINT"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_MODEL=$("$BB" sed -n 's/.*"MODEL"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_ID=$("$BB" sed -n 's/.*"ID"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_PATCH=$("$BB" sed -n 's/.*"SECURITY_PATCH"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_FP=$("$BB" sed -n 's/.*"FINGERPRINT"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_DEV=$("$BB" sed -n 's/.*"DEVICE"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
+      CUR_MOD_SDK=$("$BB" sed -n 's/.*"DEVICE_INITIAL_SDK_INT"[[:space:]]*:[[:space:]]*["]*\([0-9][0-9]*\).*/\1/p' "$PIF_TARGET" | "$BB" head -n 1)
       if [ -f "$PIF_STATE_FILE" ]; then
-        _cur_exp=$("$BB" sed -n 's/^PIF_EXPIRY=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
-        _cur_rel=$("$BB" sed -n 's/^PIF_RELEASED=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
+        CUR_MOD_EXP=$("$BB" sed -n 's/^PIF_EXPIRY=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
+        CUR_MOD_REL=$("$BB" sed -n 's/^PIF_RELEASED=//p' "$PIF_STATE_FILE" | "$BB" head -n 1)
       fi
     fi
 
-    if [ -n "$_cur_exp" ] && [ "$_cur_exp" \> "$MARGIN_YMD" ]; then
-      save_pif_state_module "${_cur_model:-Pixel}" "${_cur_id:-unknown}" "${_cur_patch:-unknown}" "${_cur_rel:-unknown}" "$_cur_exp" "$PIF_FORMAT" "$PIF_TARGET" "${_cur_fp:-}"
-      log "Current PIF fingerprint still fresh (${_cur_model:-Pixel} ${_cur_id:-}, exp $_cur_exp > margin $MARGIN_YMD); skipping."
-      exit 0
+    # Detect previously written wrong DEVICE_INITIAL_SDK_INT (e.g. Pixel 9 tokay=35 -> 34) so we self-heal
+    if [ -n "$CUR_MOD_DEV" ] && [ -n "$CUR_MOD_SDK" ]; then
+      _exp_sdk=$(get_pixel_initial_sdk "$CUR_MOD_DEV")
+      if [ "$CUR_MOD_SDK" != "$_exp_sdk" ]; then
+        CUR_MOD_SDK_BAD=1
+        log "WARN: Current PIF has mismatched DEVICE_INITIAL_SDK_INT=$CUR_MOD_SDK for $CUR_MOD_DEV (expected $_exp_sdk); refreshing to self-heal"
+      fi
     fi
-    log "PIF fingerprint needs refresh (exp=${_cur_exp:-unknown}, margin=$MARGIN_YMD)"
+
+    if [ "$FORCE" = "0" ] && [ "$CUR_MOD_SDK_BAD" = "0" ]; then
+      if [ -n "$CUR_MOD_EXP" ] && [ "$CUR_MOD_EXP" \> "$MARGIN_YMD" ]; then
+        save_pif_state_module "${CUR_MOD_MODEL:-Pixel}" "${CUR_MOD_ID:-unknown}" "${CUR_MOD_PATCH:-unknown}" "${CUR_MOD_REL:-unknown}" "$CUR_MOD_EXP" "$PIF_FORMAT" "$PIF_TARGET" "${CUR_MOD_FP:-}"
+        log "Current PIF fingerprint still fresh (${CUR_MOD_MODEL:-Pixel} ${CUR_MOD_ID:-}, exp $CUR_MOD_EXP > margin $MARGIN_YMD); skipping."
+        exit 0
+      fi
+      log "PIF fingerprint needs refresh (exp=${CUR_MOD_EXP:-unknown}, margin=$MARGIN_YMD)"
+    fi
   fi
 else
   # ---- YAAP Native PIF Stage 1 & 2 (Built-in inspection + Anti-downgrade + Cache check) ----
@@ -844,19 +897,12 @@ if [ -z "$SECURITY_PATCH" ]; then
 fi
 
 # ---- Step 6: Map Pixel device -> first API level ----
-case "$DEVICE" in
-  bluejay) DEVICE_INITIAL_SDK_INT=32 ;;
-  panther|cheetah|lynx|tangorpro|felix) DEVICE_INITIAL_SDK_INT=33 ;;
-  shiba|husky|akita) DEVICE_INITIAL_SDK_INT=34 ;;
-  tokay|caiman|komodo|comet|tegu) DEVICE_INITIAL_SDK_INT=35 ;;
-  frankel|blazer|mustang|rango|stallion) DEVICE_INITIAL_SDK_INT=36 ;;
-  *) DEVICE_INITIAL_SDK_INT=37 ;;
-esac
+DEVICE_INITIAL_SDK_INT=$(get_pixel_initial_sdk "$DEVICE")
 
 FINGERPRINT="google/${PRODUCT}/${DEVICE}:CANARY/${ID}/${INCREMENTAL}:user/release-keys"
-log "Fetched official Google Canary: $MODEL ($PRODUCT) | $ID | patch=$SECURITY_PATCH | exp=$CANARY_EXP_DATE"
+log "Fetched official Google Canary: $MODEL ($PRODUCT) | $ID | patch=$SECURITY_PATCH | sdk=$DEVICE_INITIAL_SDK_INT | exp=$CANARY_EXP_DATE"
 
-# ---- Step 7A: YAAP Native Dynamic RRO Backend (with strict anti-downgrade gate) ----
+# ---- Step 7A: YAAP Native Dynamic RRO Backend (with strict anti-downgrade & dedup gate) ----
 if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
   _cmp_rc=0
   compare_with_builtin "$SECURITY_PATCH" "$ID" "$FINGERPRINT" || _cmp_rc=$?
@@ -873,6 +919,15 @@ if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
     exit 0
   fi
 
+  # Skip redundant re-fabricate + GMS kill if upstream Canary has not advanced past active overlay
+  if [ "$FORCE" = "0" ] && [ "$OVERLAY_ACTIVE" = "1" ] && [ -n "$CACHE_ID" ]; then
+    if ! is_pif_strictly_newer "$SECURITY_PATCH" "$ID" "${CACHE_SPL:-0000-00-00}" "$CACHE_ID"; then
+      save_pif_state_yaap_overlay "$CACHE_DEV" "$CACHE_FP" "${CACHE_MOD:-Pixel}" "$CACHE_ID" "$CACHE_SPL" "${CACHE_SDK:-32}" "${CACHE_REL:-unknown}" "${CACHE_EXP:-$CANARY_EXP_DATE}"
+      log "Upstream Google Canary ($ID, SPL=$SECURITY_PATCH) is not newer than active YAAP overlay ($CACHE_MOD / $CACHE_ID, SPL=$CACHE_SPL); skipping reapply."
+      exit 0
+    fi
+  fi
+
   _yaap_sdk="${BUILTIN_SDK:-32}"
   if ! apply_yaap_overlay "$DEVICE" "$FINGERPRINT" "$MODEL" "$SECURITY_PATCH" "$_yaap_sdk"; then
     log "ERROR: Failed to apply YAAP dynamic RRO overlay"
@@ -884,6 +939,14 @@ if [ "$PIF_BACKEND_TYPE" = "yaap" ]; then
 fi
 
 # ---- Step 7B: PlayIntegrityFork / PlayIntegrityFix module backend ----
+# Skip redundant rewrite + GMS kill when upstream Canary has not advanced past current local PIF
+if [ "$FORCE" = "0" ] && [ "$CUR_MOD_SDK_BAD" = "0" ] && [ -n "$CUR_MOD_ID" ]; then
+  if ! is_pif_strictly_newer "$SECURITY_PATCH" "$ID" "${CUR_MOD_PATCH:-0000-00-00}" "$CUR_MOD_ID"; then
+    save_pif_state_module "${CUR_MOD_MODEL:-Pixel}" "$CUR_MOD_ID" "${CUR_MOD_PATCH:-$SECURITY_PATCH}" "${CUR_MOD_REL:-$CANARY_REL_DATE}" "${CUR_MOD_EXP:-$CANARY_EXP_DATE}" "$PIF_FORMAT" "$PIF_TARGET" "${CUR_MOD_FP:-}"
+    log "Upstream Google Canary ($ID, patch=$SECURITY_PATCH) is not newer than current local PIF (${CUR_MOD_MODEL:-Pixel} / $CUR_MOD_ID, patch=${CUR_MOD_PATCH:-unknown}); skipping rewrite."
+    exit 0
+  fi
+fi
 read_adv() {
   _ra_k="$1" _ra_def="$2" _ra_v=""
   if [ -f "$PIF_TARGET" ]; then
