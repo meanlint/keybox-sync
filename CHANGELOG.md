@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.9
+- **Full-Chain X.509 Validation & Malformed `ATTEST_KEY` Leaf Protection (`sync.sh`)**:
+  - Upgraded `inspect_leaf_cert()` to inspect **every certificate across all `<Key>` blocks** instead of exiting after `Cert[0]`
+  - **Rejects non-CA / `ATTEST_KEY` leaf keyboxes**: detects and unconditionally blocks keyboxes whose `Cert[0]` carries the Android Key Attestation extension (OID `1.3.6.1.4.1.11129.2.1.17`, `attest_key_leaf`) or lacks `BasicConstraints cA=TRUE` (`non_ca_leaf`), preventing malformed 6-cert chains (e.g. TAKR `#64`) that break even Basic verdict
+  - **Full-chain RKP `provisioningInfo` & Google CRL checks**: scans OID `1.3.6.1.4.1.11129.2.1.30` across all certs in the chain (taking worst-case severity so an `orange` / `NOT_APPROVED` RKP batch cert at `Cert[1]` can no longer bypass `STRICT_RKP_FILTER=1`), checks all chain serials against Google CRL via `is_any_serial_revoked()`, and tightens validity window across the chain
+  - **Idempotent candidate loop**: avoids redundant download/reinstall when skipping unsuitable upstream entries lands on the already-installed healthy keybox, and raises candidate scan limit from 8 to 12
+
 ## v1.4.8
 - **Strict Pure-BusyBox RKP `provisioningInfo` Filter (`sync.sh`, `customize.sh`, `webroot/index.html`)**:
   - Parses Google RKP `provisioningInfo` extension (OID `1.3.6.1.4.1.11129.2.1.30`) directly inside `inspect_leaf_cert()` using pure BusyBox `od`/`awk` (zero external binaries)

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.8)
+# KeyboxSync - Minimal automatic Keybox synchronization engine (v1.4.9)
 # License: GPL-3.0
 # Upstream catalog & schema reference: https://github.com/dpejoh/specter
 
@@ -380,26 +380,66 @@ utc_ts_plus_hours() {
     "$BB" date -u +%Y%m%d%H%M%S
 }
 
-# ---- Inspect first leaf X.509 certificate in keybox.xml ----
-# Prints: "<serial_hex>|<not_before_utc>|<not_after_utc>|<rkp_status>"
+# ---- Inspect full X.509 certificate chain(s) in keybox.xml ----
+# Prints: "<primary_serial>|<not_before_utc>|<not_after_utc>|<rkp_status>|<all_serials_csv>|<chain_issue>"
 # rkp_status values: non_rkp | approved_green | approved | orange | yellow | red | not_approved | unapproved
+# chain_issue values: ok | attest_key_leaf | non_ca_leaf
 inspect_leaf_cert() {
   _kb="$1"
   [ -f "$_kb" ] || return 1
-  _pem="$TMP_DIR/leaf.b64"
-  _der="$TMP_DIR/leaf.der"
+  _cdir="$TMP_DIR/certs"
+  rm -rf "$_cdir"
+  mkdir -p "$_cdir"
 
-  "$BB" sed 's/-----BEGIN CERTIFICATE-----/\n-----BEGIN CERTIFICATE-----\n/g; s/-----END CERTIFICATE-----/\n-----END CERTIFICATE-----\n/g' "$_kb" \
-  | "$BB" awk '
-    /-----BEGIN CERTIFICATE-----/ { inside=1; next }
-    /-----END CERTIFICATE-----/ { if (inside) exit }
-    inside { gsub(/[[:space:]]/, ""); print }
-  ' > "$_pem"
+  "$BB" tr -d '\r' < "$_kb" \
+  | "$BB" sed 's/-----BEGIN CERTIFICATE-----/\n-----BEGIN CERTIFICATE-----\n/g; s/-----END CERTIFICATE-----/\n-----END CERTIFICATE-----\n/g' \
+  | "$BB" awk -v cdir="$_cdir" '
+    BEGIN { kidx=0; cidx=-1; seq=0; inside=0 }
+    {
+      low = tolower($0)
+      if (low ~ /<key[[:space:]>]/) {
+        kidx++
+        cidx = -1
+      }
+      if ($0 ~ /-----BEGIN CERTIFICATE-----/) {
+        if (kidx == 0) kidx = 1
+        cidx++
+        seq++
+        inside = 1
+        out = cdir "/" seq ".b64"
+        print seq "|" kidx "|" cidx
+        next
+      }
+      if ($0 ~ /-----END CERTIFICATE-----/) {
+        if (inside) {
+          close(out)
+          inside = 0
+        }
+        next
+      }
+      if (inside) {
+        gsub(/[[:space:]]/, "")
+        if ($0 != "") print > out
+      }
+    }
+  ' > "$_cdir/meta.txt"
 
-  [ -s "$_pem" ] || return 1
-  "$BB" base64 -d < "$_pem" > "$_der" 2>/dev/null || return 1
+  [ -s "$_cdir/meta.txt" ] || { rm -rf "$_cdir"; return 1; }
 
-  "$BB" od -An -v -tx1 "$_der" | "$BB" tr -d ' \n' | "$BB" awk '
+  _hexlist="$_cdir/certs.hex"
+  : > "$_hexlist"
+  while IFS='|' read -r _seq _kidx _cidx; do
+    [ -n "$_seq" ] || continue
+    _bf="$_cdir/${_seq}.b64"
+    _df="$_cdir/${_seq}.der"
+    [ -s "$_bf" ] || { rm -rf "$_cdir"; return 1; }
+    "$BB" base64 -d < "$_bf" > "$_df" 2>/dev/null || { rm -rf "$_cdir"; return 1; }
+    _h=$("$BB" od -An -v -tx1 "$_df" | "$BB" tr -d ' \n')
+    [ -n "$_h" ] || { rm -rf "$_cdir"; return 1; }
+    printf '%s|%s|%s\n' "$_kidx" "$_cidx" "$_h" >> "$_hexlist"
+  done < "$_cdir/meta.txt"
+
+  _res=$("$BB" awk -F'|' '
     function byte(p) { return index("0123456789abcdef", substr(hex,p,1))-1 }
     function number(p) { return byte(p)*16+byte(p+1) }
     function tlv(p, limit,  len,n,i) {
@@ -420,15 +460,51 @@ inspect_leaf_cert() {
       if (tag=="18" && s ~ /^[0-9]{14}Z$/) return substr(s,1,14)
       return ""
     }
+    function has_ca_true(tbs_lim,  search_p, off, bc_pos, p, oct_s, oct_e, seq_s, seq_e) {
+      search_p = 1
+      while (search_p <= tbs_lim) {
+        off = index(substr(hex, search_p, tbs_lim - search_p + 1), "0603551d13")
+        if (off <= 0) return 0
+        bc_pos = search_p + off - 1
+        p = bc_pos + 10
+        if (tlv(p, tbs_lim) && tag == "01") p = nextpos
+        if (tlv(p, tbs_lim) && tag == "04") {
+          oct_s = start; oct_e = end
+          if (tlv(oct_s, oct_e) && tag == "30") {
+            seq_s = start; seq_e = end
+            if (seq_s <= seq_e && tlv(seq_s, seq_e) && tag == "01" && substr(hex, start, end - start + 1) != "00") {
+              return 1
+            }
+          }
+        }
+        search_p = bc_pos + 10
+      }
+      return 0
+    }
+    function rkp_rank(st) {
+      if (st == "not_approved") return 7
+      if (st == "red") return 6
+      if (st == "orange") return 5
+      if (st == "yellow") return 4
+      if (st == "unapproved") return 3
+      if (st == "approved_green") return 2
+      if (st == "approved") return 1
+      return 0
+    }
+    BEGIN {
+      prim_ser = ""; max_before = ""; min_after = ""
+      best_rkp = "non_rkp"; all_sers = ""; chain_issue = "ok"
+      parsed = 0
+    }
     {
-      hex=tolower($0); limit=length(hex)
+      kidx = $1 + 0; cidx = $2 + 0; hex = tolower($3); limit = length(hex)
       if (!tlv(1,limit) || tag!="30") exit 1
       if (!tlv(start,end) || tag!="30") exit 1
-      tbsend=end; p=start
+      tbsend = end; p = start
       if (!tlv(p,tbsend)) exit 1
       if (tag=="a0") { p=nextpos; if (!tlv(p,tbsend)) exit 1 }
       if (tag!="02") exit 1
-      serial=substr(hex, start, end-start+1)
+      serial = substr(hex, start, end-start+1)
       sub(/^0+/, "", serial); if (serial=="") serial="0"
       p=nextpos; if (!tlv(p,tbsend) || tag!="30") exit 1
       p=nextpos; if (!tlv(p,tbsend) || tag!="30") exit 1
@@ -437,36 +513,70 @@ inspect_leaf_cert() {
       if (!tlv(p,vend)) exit 1; before=xtime(start,end); p=nextpos
       if (!tlv(p,vend)) exit 1; after=xtime(start,end)
       if (before=="" || after=="") exit 1
+      parsed++
 
-      # Inspect Google RKP provisioningInfo extension (OID 1.3.6.1.4.1.11129.2.1.30)
-      rkp="non_rkp"
-      oid_pos=index(hex, "060a2b06010401d67902011e")
-      if (oid_pos > 0) {
-        ext_p=oid_pos+24
-        if (tlv(ext_p,limit) && tag=="01") ext_p=nextpos
-        if (tlv(ext_p,limit) && tag=="04") {
-          ext_hex=substr(hex, start, end-start+1)
-          if (index(ext_hex, "4e4f545f415050524f564544") > 0) {
-            rkp="not_approved"
-          } else if (index(ext_hex, "08666f72616e6765") > 0) {
-            rkp="orange"
-          } else if (index(ext_hex, "086679656c6c6f77") > 0) {
-            rkp="yellow"
-          } else if (index(ext_hex, "0863726564") > 0) {
-            rkp="red"
-          } else if (index(ext_hex, "415050524f564544") > 0) {
-            if (index(ext_hex, "0865677265656e") > 0) rkp="approved_green"
-            else rkp="approved"
-          } else {
-            rkp="unapproved"
-          }
+      if (!(serial in seen_ser)) {
+        seen_ser[serial] = 1
+        all_sers = (all_sers == "" ? serial : all_sers "," serial)
+      }
+
+      if (kidx == 1) {
+        if (cidx == 0) {
+          prim_ser = serial
+          max_before = before
+          min_after = after
         } else {
-          rkp="unapproved"
+          if (before > max_before) max_before = before
+          if (after < min_after) min_after = after
         }
       }
-      print serial "|" before "|" after "|" rkp
+
+      tbs_hex = substr(hex, 1, tbsend)
+
+      # Cert[0] of any key block must be a signing CA cert, not an ATTEST_KEY / attested leaf
+      if (cidx == 0) {
+        if (index(tbs_hex, "060a2b06010401d679020111") > 0) {
+          chain_issue = "attest_key_leaf"
+        } else if (!has_ca_true(tbsend) && chain_issue == "ok") {
+          chain_issue = "non_ca_leaf"
+        }
+      }
+
+      # Inspect Google RKP provisioningInfo extension (OID 1.3.6.1.4.1.11129.2.1.30) across all certs
+      oid_pos = index(tbs_hex, "060a2b06010401d67902011e")
+      if (oid_pos > 0) {
+        c_rkp = "unapproved"
+        ext_p = oid_pos + 24
+        if (tlv(ext_p, tbsend) && tag=="01") ext_p = nextpos
+        if (tlv(ext_p, tbsend) && tag=="04") {
+          ext_hex = substr(hex, start, end-start+1)
+          if (index(ext_hex, "4e4f545f415050524f564544") > 0) {
+            c_rkp = "not_approved"
+          } else if (index(ext_hex, "08666f72616e6765") > 0) {
+            c_rkp = "orange"
+          } else if (index(ext_hex, "086679656c6c6f77") > 0) {
+            c_rkp = "yellow"
+          } else if (index(ext_hex, "0863726564") > 0) {
+            c_rkp = "red"
+          } else if (index(ext_hex, "415050524f564544") > 0) {
+            if (index(ext_hex, "0865677265656e") > 0) c_rkp = "approved_green"
+            else c_rkp = "approved"
+          }
+        }
+        if (rkp_rank(c_rkp) > rkp_rank(best_rkp)) {
+          best_rkp = c_rkp
+        }
+      }
     }
-  '
+    END {
+      if (parsed == 0 || prim_ser == "" || max_before == "" || min_after == "") exit 1
+      print prim_ser "|" max_before "|" min_after "|" best_rkp "|" all_sers "|" chain_issue
+    }
+  ' "$_hexlist") || { rm -rf "$_cdir"; return 1; }
+
+  rm -rf "$_cdir"
+  [ -n "$_res" ] || return 1
+  printf '%s\n' "$_res"
 }
 
 is_rkp_acceptable() {
@@ -746,6 +856,24 @@ is_serial_revoked() {
   "$BB" grep -qi "\"0*$_ser\"[[:space:]]*:" "$CRL_FILE"
 }
 
+is_any_serial_revoked() {
+  _asr_list="${1:-}"
+  [ -n "$_asr_list" ] || return 1
+  [ -s "$CRL_FILE" ] || return 1
+  _asr_old_ifs="$IFS"
+  IFS=','
+  for _asr_s in $_asr_list; do
+    IFS="$_asr_old_ifs"
+    [ -n "$_asr_s" ] || { IFS=','; continue; }
+    if is_serial_revoked "$_asr_s"; then
+      return 0
+    fi
+    IFS=','
+  done
+  IFS="$_asr_old_ifs"
+  return 1
+}
+
 # ---- Decode downloaded blob (Specter substitution OR plain XML OR standard base64) ----
 decode_blob() {
   _in="$1"
@@ -955,6 +1083,8 @@ CUR_SER=""
 CUR_BEFORE=""
 CUR_AFTER=""
 CUR_RKP="non_rkp"
+CUR_ALL_SERS=""
+CUR_CHAIN_ISSUE="ok"
 CUR_RKP_BAD=0
 CUR_LOCAL_REASON=""
 
@@ -963,14 +1093,16 @@ if [ -f "$PRIMARY_TARGET" ] && \
     ([ "$ACTIVE_ENGINE" != "yaap" ] && validate_keybox_xml "$PRIMARY_TARGET")); then
   _cur_info=$(inspect_leaf_cert "$PRIMARY_TARGET" 2>/dev/null || echo "")
   if [ -n "$_cur_info" ]; then
-    IFS='|' read -r CUR_SER CUR_BEFORE CUR_AFTER CUR_RKP << EOF
+    IFS='|' read -r CUR_SER CUR_BEFORE CUR_AFTER CUR_RKP CUR_ALL_SERS CUR_CHAIN_ISSUE << EOF
 $_cur_info
 EOF
-    if [ "$CUR_BEFORE" \> "$NOW_UTC" ]; then
+    if [ "${CUR_CHAIN_ISSUE:-ok}" != "ok" ]; then
+      CUR_LOCAL_REASON="invalid cert chain ($CUR_CHAIN_ISSUE, rkp=${CUR_RKP:-non_rkp})"
+    elif [ "$CUR_BEFORE" \> "$NOW_UTC" ]; then
       CUR_LOCAL_REASON="not yet valid"
     elif [ "$CUR_AFTER" \< "$MARGIN_UTC" ]; then
       CUR_LOCAL_REASON="expired or expiring within ${EXPIRY_MARGIN_HOURS}h (exp $(fmt_date "$CUR_AFTER"))"
-    elif [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$CUR_SER"; then
+    elif [ "$CRL_FETCHED" = "1" ] && is_any_serial_revoked "${CUR_ALL_SERS:-$CUR_SER}"; then
       CUR_LOCAL_REASON="revoked in Google CRL"
     elif ! is_rkp_acceptable "${CUR_RKP:-non_rkp}"; then
       CUR_RKP_BAD=1
@@ -1022,12 +1154,16 @@ if [ -n "$CUSTOM_KEYBOX_URL" ]; then
     exit 1
   fi
   _info=$(inspect_leaf_cert "$_dec" || echo "")
-  _ser="" ; _before="" ; _after="" ; _rkp="non_rkp"
-  IFS='|' read -r _ser _before _after _rkp << EOF
+  _ser="" ; _before="" ; _after="" ; _rkp="non_rkp" ; _all_sers="" ; _chain_issue="ok"
+  IFS='|' read -r _ser _before _after _rkp _all_sers _chain_issue << EOF
 $_info
 EOF
-  if [ -n "$_ser" ] && [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_ser"; then
-    log "ERROR: Custom keybox serial $_ser is revoked by Google!"
+  if [ "${_chain_issue:-ok}" != "ok" ]; then
+    log "ERROR: Custom keybox has invalid cert chain ($_chain_issue; rkp=$_rkp)"
+    exit 1
+  fi
+  if [ "$CRL_FETCHED" = "1" ] && is_any_serial_revoked "${_all_sers:-$_ser}"; then
+    log "ERROR: Custom keybox certificate chain is revoked by Google (serial=${_ser:-unknown})!"
     exit 1
   fi
   if ! is_rkp_acceptable "$_rkp"; then
@@ -1200,7 +1336,12 @@ _installed=0
 _rkp_rejected=0
 while IFS='|' read -r _exp _src _ver _ser; do
   [ -n "$_src" ] || continue
-  [ "$_tried" -ge 8 ] && break
+  [ "$_tried" -ge 12 ] && break
+
+  if [ "$FORCE" = "0" ] && [ "$CUR_VALID_LOCAL" = "1" ] && [ -n "$_ser" ] && [ "$_ser" = "$CUR_SER" ]; then
+    log "Reached already-installed keybox $_src #$_ver (serial=$_ser) after skipping $_rkp_rejected unsuitable candidate(s); keeping current."
+    break
+  fi
 
   if [ -n "$_ser" ] && [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_ser"; then
     log "Skip $_src #$_ver (serial $_ser is in Google CRL)"
@@ -1239,17 +1380,22 @@ while IFS='|' read -r _exp _src _ver _ser; do
     log "WARN: Could not parse leaf certificate of $_src #$_ver"
     continue
   fi
-  _new_ser="" ; _new_before="" ; _new_after="" ; _new_rkp="non_rkp"
-  IFS='|' read -r _new_ser _new_before _new_after _new_rkp << EOF
+  _new_ser="" ; _new_before="" ; _new_after="" ; _new_rkp="non_rkp" ; _new_all_sers="" ; _new_chain_issue="ok"
+  IFS='|' read -r _new_ser _new_before _new_after _new_rkp _new_all_sers _new_chain_issue << EOF
 $_new_info
 EOF
 
+  if [ "${_new_chain_issue:-ok}" != "ok" ]; then
+    _rkp_rejected=$((_rkp_rejected + 1))
+    log "Skip $_src #$_ver (invalid cert chain: $_new_chain_issue, rkp=$_new_rkp)"
+    continue
+  fi
   if [ "$_new_before" \> "$NOW_UTC" ] || [ "$_new_after" \< "$MARGIN_UTC" ]; then
     log "WARN: $_src #$_ver cert out of validity window (exp=$(fmt_date "$_new_after"))"
     continue
   fi
-  if [ "$CRL_FETCHED" = "1" ] && is_serial_revoked "$_new_ser"; then
-    log "WARN: $_src #$_ver leaf serial $_new_ser is revoked by Google"
+  if [ "$CRL_FETCHED" = "1" ] && is_any_serial_revoked "${_new_all_sers:-$_new_ser}"; then
+    log "WARN: $_src #$_ver certificate chain is revoked by Google (serial=$_new_ser)"
     continue
   fi
   if ! is_rkp_acceptable "$_new_rkp"; then
